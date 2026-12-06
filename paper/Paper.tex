@@ -1,0 +1,2753 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\graphicspath{{../results/figures/}{results/figures/}{figures/}}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{positioning,arrows.meta,shapes.geometric,fit,backgrounds}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{multirow}
+\IfFileExists{stfloats.sty}{\usepackage{stfloats}}{}
+\IfFileExists{placeins.sty}{\usepackage{placeins}}{}
+\usepackage{flafter}
+\IfFileExists{flushend.sty}{\usepackage{flushend}}{}
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+\usepackage[hyphens]{url}
+\usepackage{xurl}
+\renewcommand{\topfraction}{0.85}
+\renewcommand{\bottomfraction}{0.70}
+\renewcommand{\textfraction}{0.10}
+\renewcommand{\floatpagefraction}{0.75}
+\renewcommand{\dbltopfraction}{0.85}
+\renewcommand{\dblfloatpagefraction}{0.75}
+\makeatletter
+\setlength{\@fptop}{0pt}
+\makeatother
+
+\begin{document}
+
+\title{Windows Endpoint Triage with LLM-Informed Rubric Distillation and Contrastive Saabas Attribution ($\Delta$-XAI)}
+
+\author{\IEEEauthorblockN{Anonymous authors}}
+% REVIEW: replace with verified author names and affiliations for non-blind submission.
+
+\maketitle
+
+\begin{abstract}
+
+We have two main problems in Windows endpoint triage.
+First problem is how we train a lightweight ML model
+to rank the events based on the severity of their
+behaviour, the second problem is how we explain why
+the model decides that the event is malicious or
+suspicious or benign.
+
+The solution to the first problem was in using an
+LLM to inform a deterministic rubric with eight
+strata that outputs soft targets using temperature
+scaling. Instead of using an LLM on raw logs that
+need high computational power, we distill the
+knowledge to a smaller and faster model, XGBoost
+(knowledge distillation). The XGBoost student learns
+from these soft targets using 21 behavioural features
+and an analytical soft cross-entropy objective.
+
+We studied the model 5 times with different training
+seeds and compared soft with hard targets. We got
+a mean Macro-F1 of 89.17\% with soft targets and
+88.53\% with hard targets on the rule-derived OTRF
+Mordor severity reference. We also got a better
+Macro PR-AUC (0.9480 vs.\ 0.9258) and a lower Brier
+score (0.0531 vs.\ 0.0608) when using soft targets.
+We used OTRF for temperature selection and there
+are common indicators between the severity reference
+and 5 of our input features, so these results show
+how much the model agrees with the rubric and not
+how accurate the model is in independent detection.
+
+After the training, we used a method called Saabas
+path attribution. This method calculates each feature
+contribution in the model decision making, but we
+need to know why the model chose the alert class
+and why it did not choose the benign one, and this
+is the idea of contrastive explanation.
+
+In our method ($\Delta$-XAI), we calculate the
+contribution of the feature in the two classes
+and subtract its contribution in the reference
+class from the one in the predicted class. We use
+\texttt{BENIGN} as the reference class for alerts.
+When we sum these contributions we get the difference
+between the two class margins after subtracting the
+baseline contrast (contrastive completeness). The
+historical classwise error was less than or equal
+to $7.55 \times 10^{-15}$. We also rank the active
+features using these contributions to give hints
+about the possible MITRE ATT\&CK techniques.
+
+We used Go to implement the inference and
+$\Delta$-XAI without external dependencies.
+The inference and explainability take
+$22.40\,\mu\text{s}$ per normalized event without
+the time needed for feature extraction. We compared
+the execution time with single-threaded streaming
+XGBoost \texttt{approx\_contribs} and got a speedup
+from $22.4\times$ to $41.7\times$, and $81.2\times$
+with exact TreeSHAP. We also compared our feature
+contributions with TreeSHAP and got a cosine
+similarity of 0.9870.
+
+For the retrospective audit, we compared the frozen
+student directly with the rubric. After fixing the
+feature extractor, we found no feature or decision
+mismatch on 49,009 normalized events. We also
+replayed raw events locally. Before using
+\texttt{Windows-APT 2025 (v4)} as a third corpus,
+we checked for data leakage and found an overlap
+in the semantic templates, so we excluded this
+corpus before scoring the model.
+
+\end{abstract}
+
+\begin{IEEEkeywords}
+Endpoint security, Knowledge distillation, Soft targets,
+Contrastive explanation, Explainable AI, XGBoost,
+MITRE ATT\&CK
+\end{IEEEkeywords}
+
+\section{Introduction}
+
+In Security Operations Centers (SOCs), we use Endpoint
+Detection and Response (EDR) agents to collect events
+from the endpoints. These events can be process
+creations, PowerShell script blocks, registry edits,
+network sockets, Domain Name System (DNS) queries
+and sensitive memory accesses.
+
+The problem with rule-based detection like
+Sigma~\cite{b1} is that the detection depends on
+matching predefined strings and regular expressions.
+For example, an attacker can use Living-off-the-Land
+Binaries (LOLBins)~\cite{b2,lolbas}, but these binaries are
+also used in normal activities. Also, we do not
+always have the payload in the command line, it
+can be in the PowerShell Event ID~4104 script blocks
+or in the registry value data. Another problem is
+that a rule that works in one environment does
+not necessarily work in another environment.
+
+We can use large language models (LLMs) to analyze
+obfuscated command lines, administrative scripts
+and multi-step attack patterns~\cite{ye2025logicl}.
+But the problem with using an LLM on each event
+is the time and computational power needed for the
+inference, and we also have privacy concerns when
+dealing with endpoint telemetry.
+
+Instead of using an LLM during the inference, we
+can use a smaller and faster model like XGBoost
+(Gradient-Boosted Decision Trees)~\cite{b4}. But
+how do we train this model to understand the
+behaviour of the event? The model needs supervision
+that represents the behaviour of the event during
+the training.
+
+After the training, we have another problem which
+is how we explain the model's decision to the SOC
+analyst. We not only need to know why the model
+classified the event as \texttt{MALICIOUS} or
+\texttt{SUSPICIOUS}, but why it did not classify
+it as \texttt{BENIGN}, and this is the idea of
+contrastive explanation~\cite{b13}. We also need
+to know which MITRE ATT\&CK~\cite{b5} techniques
+may be related to the active indicators in the
+event.
+
+There are different methods that we can use to
+explain the model's decision, but we have a problem
+with the time needed for the explanation and how
+we explain the difference between two classes.
+
+For example, LIME~\cite{b6} changes the input
+multiple times and uses the model outputs to fit
+a local linear model. This process takes milliseconds
+for each event and the explanation can have high
+variance~\cite{gaspar2024xai,visani2022lime}.
+
+Another method is exact TreeSHAP~\cite{shap2017,b7}, which
+calculates the exact Shapley values~\cite{b8} with
+a time complexity of $O(T_{\text{trees}}LD^2)$.
+When we measured the execution time, it took more
+than $1.8\,\text{ms}$ per event in the streaming
+benchmark.
+
+XGBoost also has an option called
+\texttt{approx\_contribs=True}. This option uses
+a path-based approximation based on Saabas
+attribution~\cite{b10,xgbapi}. We measured the execution
+time and it took from $501$ to $934\,\mu\text{s}$
+per streaming call. But this option does not directly
+give us the contrastive contributions between the
+two classes or give us hints about the possible
+MITRE ATT\&CK techniques.
+
+For the first problem, we use an LLM during the
+offline stage to inform the soft targets that
+the smaller model learns from (knowledge
+distillation)~\cite{b9}.
+
+For the second problem, we use Saabas attribution
+and extend it to calculate the contrastive
+contributions between the two classes, and this
+is our method ($\Delta$-XAI). We used Go to
+implement the inference and explainability without
+external dependencies.
+
+We have two stages in our system, the offline
+training stage and the inference and explainability
+stage. The architecture of the system is shown
+in Fig.~\ref{fig:architecture}.
+\begin{figure*}[!bp]
+\centering
+\resizebox{0.98\textwidth}{!}{%
+\begin{tikzpicture}[
+    node distance=0.50cm and 0.55cm,
+    box/.style={rectangle, rounded corners=3pt, draw=black, thick, minimum height=1.65cm, text width=2.45cm, align=center, font=\footnotesize},
+    s1box/.style={box, fill=gray!10},
+    s2box/.style={box, fill=white},
+    outbox/.style={box, fill=gray!22, line width=1.1pt},
+    arr/.style={-{Latex[length=2.2mm]}, thick, draw=black}
+]
+% Stage 1 nodes
+\node[s1box] (raw) {\textbf{Raw Host Telemetry}\\Sysmon, PowerShell,\\Registry, Net, DNS};
+\node[s1box, right=of raw] (feat) {\textbf{Observable Scoping \&}\\ \textbf{Cross-Channel Repair}\\21 Behavioral Features};
+\node[s1box, right=of feat] (llm) {\textbf{LLM-Informed Rubric}\\9,589 LLM Templates\\Rubric Logits $z^{(T)}$};
+\node[s1box, right=of llm] (xgb) {\textbf{XGBoost Student}\\Analytical Soft-KD (\ref{eq:kd_loss})\\660 Trees ($D{=}6$)};
+\node[s1box, right=of xgb] (exp) {\textbf{Offline JSON Export}\\Precompute $V(v)$ via\\Cover Weights (\ref{eq:node_value})};
+
+% Stage 2 nodes
+\node[s2box, below=0.95cm of raw] (live) {\textbf{Live Endpoint Event}\\Normalized 21-D Vector\\$x \in \mathbb{R}^{21}$};
+\node[s2box, right=of live] (go) {\textbf{Compiled Go Engine}\\Single-Pass Traversal\\$O(T_{\text{trees}} D)$ ($22.4\,\mu\text{s}$)};
+\node[s2box, right=of go] (contrast) {\textbf{Contrastive $\Delta$-XAI}\\Logit-Margin Diff (\ref{eq:contrast_phi})\\Completeness (\ref{eq:contrast_completeness})};
+\node[s2box, right=of contrast] (mitre) {\textbf{Active MITRE Hints}\\Guardrail (\ref{eq:mitre_guardrail})\\Top-$k$ Share (\ref{eq:share})};
+\node[outbox, right=of mitre] (soc) {\textbf{SOC Analyst Output}\\Class, Model Score,\\Evidence \& TTP Hints};
+
+% Arrows Stage 1
+\draw[arr] (raw) -- (feat);
+\draw[arr] (feat) -- (llm);
+\draw[arr] (llm) -- (xgb);
+\draw[arr] (xgb) -- (exp);
+
+% Bridge Stage 1 -> Stage 2
+\draw[arr, dashed] (exp.south) -- ++(0,-0.45) -| (go.north);
+
+% Arrows Stage 2
+\draw[arr] (live) -- (go);
+\draw[arr] (go) -- (contrast);
+\draw[arr] (contrast) -- (mitre);
+\draw[arr] (mitre) -- (soc);
+
+% Background stage boxes
+\begin{scope}[on background layer]
+    \node[draw=black!75, dashed, rounded corners=5pt, fill=gray!4, inner sep=8pt, fit=(raw)(exp), label={[font=\footnotesize\bfseries, text=black]above:Stage 1: Offline LLM-Informed Rubric Distillation}] {};
+    \node[draw=black!75, dashed, rounded corners=5pt, fill=white, inner sep=8pt, fit=(live)(soc), label={[font=\footnotesize\bfseries, text=black]below:Stage 2: Online Zero-Dependency Go Inference \& Contrastive $\Delta$-XAI Explainability}] {};
+\end{scope}
+\end{tikzpicture}%
+}
+\caption{The two stages of our system. In Stage~1, we use the LLM-informed rubric to train the XGBoost student and precompute cover-weighted node expectations offline. In Stage~2, a zero-dependency Go engine executes inference, contrastive Saabas attribution ($\Delta$-XAI), and active-feature MITRE ATT\&CK technique hints. The reported $22.4\,\mu\text{s}$ runtime starts from the normalized 21-D feature vector and excludes feature extraction.}
+\label{fig:architecture}
+\end{figure*}
+
+The contributions of our work are as follows:
+
+\begin{enumerate}
+
+    \item \textit{LLM-Informed Soft Knowledge Distillation:}
+    We studied three different ways of generating the
+    targets that the student learns from. First one is
+    a human teacher (717 Sigma+OS rules), the second
+    is an LLM on raw logs and the third is a
+    deterministic rubric that consists of eight strata
+    and outputs soft targets. For training with soft
+    targets we calculate the exact gradient and
+    diagonal Hessian of the soft cross-entropy
+    objective analytically.
+
+    We have a binary attacker-PID subset where the
+    labeling does not depend on the features used
+    by the model. On this subset the student that
+    learns from the raw LLM performed better than
+    the one that learns from Sigma. We studied the
+    effect of Soft-KD with 15 paired training seeds
+    and compared it with Hard-KD, multi-row
+    replication and uniform label smoothing.
+    We got better results with Soft-KD in Macro
+    PR-AUC, Brier calibration and alert recall
+    at low FPR.
+
+    \item \textit{Contrastive $\Delta$-XAI and
+    Root-Order Bias Analysis:}
+    We used Saabas attribution but we need the
+    contribution of each feature between two
+    classes and not only in one class. In our
+    method ($\Delta$-XAI), we subtract the
+    contribution of the feature in the reference
+    class from its contribution in the predicted
+    class. For this calculation we use the
+    cover-weighted node expectations from the
+    offline stage. The contributions satisfy
+    contrastive completeness with a classwise
+    residual $\leq 7.55 \times 10^{-15}$.
+
+    We also checked the equivalence in float32
+    between our contrastive contributions and the
+    ones we get from XGBoost \texttt{approx\_contribs}.
+    Another thing we studied was how the root
+    order affects the feature contributions.
+    We studied this on synthetic AND/XOR trees
+    and on real ensembles with 660 trees.
+    We use the active features with positive
+    contributions to give hints about the
+    possible MITRE ATT\&CK techniques.
+
+    \item \textit{Zero-Dependency Go Streaming Engine
+    and System Audits:}
+    We used Go to implement the inference and
+    $\Delta$-XAI without external dependencies.
+    We got $22.40\,\mu\text{s}$ for one normalized
+    event on a single thread. When we add the
+    feature extraction time that we measured
+    separately in Python, the total is
+    $434.13\,\mu\text{s}$.
+    We compared the execution time with XGBoost
+    \texttt{approx\_contribs}, exact TreeSHAP and LIME.
+
+    We also need to know how much the student
+    agrees with the rubric and if there is a
+    difference between the features we extract
+    in Python and Go. We studied these two
+    parts, the traversal speed in native C++,
+    local XML replay and the effect of losing
+    some of the features.
+
+    We wanted to use \texttt{Windows-APT 2025 (v4)}
+    as a third corpus, but we checked for leakage
+    before scoring the model and found an overlap
+    in the semantic templates. For this reason
+    we did not use it.
+
+\end{enumerate}
+
+\section{Related Work}
+\subsection{Endpoint Threat Detection and Knowledge Distillation}
+
+Sigma~\cite{b1} is a rule-based detection method,
+the rules are written by security experts for
+detecting malicious behaviour in Windows Sysmon
+and audit logs. Splunk Attack Data~\cite{b11} and
+OTRF Security-Datasets (Mordor)~\cite{b12} are
+public datasets where we have events from the
+hosts during red-team scenarios.
+
+But when we use Sysmon or LOLBin telemetry to
+train the ML model, there is a problem with what
+the model learns from the data. The model may
+learn the host names or some strings in the logs
+and overfit to them, but these are not the actual
+behaviour that we need the model to learn
+~\cite{smiliotopoulos2023sysmon, ding2023lolwtc}.
+
+For the supervision of the model during training,
+we can use the soft targets from another model
+(teacher), so the smaller model learns from the
+probabilities of the classes instead of only
+learning from hard labels (knowledge
+distillation)~\cite{b9}.
+
+In previous works the distillation was done in
+different ways. DistilLog~\cite{nguyen2024distillog}
+used Word2Vec and PCA log embeddings, the student
+was a compact anomaly classifier. LogICL
+~\cite{ye2025logicl} used the reasoning of an LLM
+and transferred this knowledge to a retrieval-based
+encoder for log anomaly detection across domains.
+
+The teacher in Pocket Foundation
+Models~\cite{pocketfm2026} was a tabular foundation
+model and the student was a GBDT like XGBoost or
+CatBoost, so the student can run on CPU.
+
+Umair \textit{et al.}~\cite{umair2025kd} used
+knowledge distillation for network intrusion
+detection with SHAP on IoT/IDS datasets, and
+the latency was reduced from 48 to 34\,ms.
+In DistillGuard~\cite{distillguard2025} they
+used a Transformer to teach a lightweight IoT
+classifier and used gradient heatmaps to explain
+the model.
+
+The difference in our work is that the soft
+targets are not directly from the LLM. We used
+the LLM to inform a deterministic rubric that
+has 8 strata, and from the rubric we get the
+soft targets for the 3 classes using temperature
+scaling.
+
+We distill the knowledge to XGBoost using 21
+features from Windows endpoint telemetry. The
+training was done using an analytical soft
+cross-entropy objective, and the hosts and
+payloads used for evaluation are disjoint from
+those used for training.
+
+\subsection{Explainable AI and Contrastive Attribution for Trees}
+
+
+
+Post-hoc explanation methods differ in the time
+needed for the explanation and how much the
+explanation represents the model's decision.
+In LIME~\cite{b6}, the input is changed
+$N_{\text{LIME}}$ times to fit a local linear
+model. This takes milliseconds for each event,
+and we also have a problem with the high variance
+near axis-aligned tree splits~\cite{gaspar2024xai}.
+
+Lundberg \textit{et al.}~\cite{b7} introduced a
+method called exact TreeSHAP to calculate the
+Shapley values with a time complexity of
+$O(T_{\text{trees}}LD^2)$. They also showed that
+methods like Saabas~\cite{b10}, which calculate
+the contributions based on a single path in the
+tree, do not satisfy Shapley consistency because
+the contribution of the feature depends on its
+split depth in the tree. This method is implemented
+in XGBoost as \texttt{approx\_contribs=True}.
+In gbt-HIPS~\cite{hatwell2021gbthips} the idea
+was different, they extract parts of the
+counterfactual rules instead of calculating
+signed contributions for the features.
+
+But what we need is not only the contribution of
+the feature in one class, we need to know why
+the model chose this class and why it did not
+choose the other one. In cognitive science
+research~\cite{b13}, human analysts prefer this
+type of explanation where we compare what
+happened (fact) with the alternative (foil).
+
+Wang and Wang~\cite{wang2022whynot} used
+class-contrastive backpropagation for neural
+networks. Romero \textit{et al.}
+~\cite{romero2026classdiff} discussed the lack
+of methods that explain the difference between
+classes for a single event with low latency.
+For network intrusion detection, Epalle and
+Dara~\cite{epalle2026confusion} used SHAP to
+compare the predicted class with the runner-up
+class that the model confuses with it the most.
+
+The difference in our work is that for the
+alerts we always use \texttt{BENIGN} as the
+reference class. We use cover-weighted path
+attribution to calculate the contributions
+and we implemented the inference and
+explainability in Go without external
+dependencies ($<25\,\mu\text{s}$). From the
+active features that have positive contributions
+we give hints about the possible MITRE ATT\&CK
+techniques. The comparison between our work
+and the previous works is shown in
+Table~\ref{tab:related_work}.
+
+\begin{table*}[!tp]
+\centering
+\caption{Comparison of Related Knowledge Distillation and Explainable Intrusion/Endpoint Detection Works}
+\label{tab:related_work}
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{1.12}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llllcc}
+\toprule
+\textbf{Work} & \textbf{Domain} & \textbf{KD / Teacher} & \textbf{Student / Target Model} & \textbf{Contrastive XAI} & \textbf{Compiled Stream Runtime} \\
+\midrule
+DistilLog (2024)~\cite{nguyen2024distillog} & System Logs & Word2Vec/PCA KD & Lightweight Classifier & No & No \\
+LogICL (2025)~\cite{ye2025logicl} & Cross-Domain Logs & LLM Reasoning KD & Retrieval Encoder & No & No \\
+Umair \textit{et al.} (2025)~\cite{umair2025kd} & Network / IoT IDS & NN Teacher KD & Compact NN + SHAP & No & No (34\,ms) \\
+DistillGuard (2025)~\cite{distillguard2025} & IoT Network IDS & Transformer KD & Lightweight NN + Grad. & No & No \\
+PocketFM (2026)~\cite{pocketfm2026} & General Tabular & Tabular FM OOF KD & XGBoost / CatBoost & No & No (1.9\,ms CPU) \\
+TreeSHAP (2020)~\cite{b7} & General Trees & --- & Tree Ensembles & Per-class SHAP & C++/Python ($\sim$1.8\,ms) \\
+gbt-HIPS (2021)~\cite{hatwell2021gbthips} & General GBDTs & --- & GBDT Rule Snippets & Counterfactual rules & No \\
+Epalle \& Dara (2026)~\cite{epalle2026confusion} & Network IDS & --- & XGBoost + Confusion SHAP & Runner-up SHAP & No \\
+\textbf{Ours ($\Delta$-XAI EDR)} & \textbf{Windows EDR} & \textbf{LLM-Informed Rubric} & \textbf{3-Class XGBoost (21-D)} & \textbf{Benign-Anchor $\Delta$-XAI} & \textbf{Go (22.4\,$\mu$s)} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\section{Dataset Curation and Behavioral Feature Engineering}
+
+\subsection{Cross-Corpus Partitioning and Reference Labels}
+
+For the training and evaluation we used two
+different public datasets of Windows endpoint
+telemetry. The hosts, logging configurations
+and red-team toolchains in the two corpora
+are disjoint.
+
+\begin{enumerate}
+
+    \item \textit{Training Corpus (Splunk Attack
+    Data~\cite{b11}):}
+    We parsed 219 log files and got 154,456
+    events from 134 scenarios and 89 hosts.
+    From these events we took a stratified
+    sample of 95,000 events for the benchmark.
+
+    \item \textit{Evaluation Corpus (OTRF
+    Mordor~\cite{b12}):}
+    We parsed 127 host archives linked to 113
+    metadata specifications. We got 606,239
+    events from 115 scenarios and 19 hosts,
+    and from these events we took a sample
+    of 95,000 events.
+
+\end{enumerate}
+
+But not all the events in the datasets have the
+data that we need for the 21 features. For example,
+in image load events or Windows Filtering Platform
+events (Event IDs 5156 and 5158) we do not have
+the command line, PowerShell script block, registry
+value or LSASS handle. So when we extract the
+21 features from these events, all the features
+are zero.
+
+For this reason we scope the events based on
+whether the behaviour can be observed using our
+features (observable-modality scoping). We have
+six event channels that we use:
+
+\begin{enumerate}
+
+    \item Process creation (\texttt{process\_started}):
+    Sysmon Event ID~1 and Security Event ID~4688.
+
+    \item PowerShell script and module logs
+    (\texttt{windows\_event\_log}):
+    Event IDs 4104, 4103 and 800.
+
+    \item Registry modifications:
+    Sysmon Event IDs~12--14.
+
+    \item Network sockets:
+    Sysmon Event ID~3.
+
+    \item DNS queries:
+    Sysmon Event ID~22.
+
+    \item Process access (\texttt{process\_access}):
+    Sysmon Event ID~10 where the target process
+    is \texttt{lsass.exe}.
+
+\end{enumerate}
+
+After the scoping we got 28,188 events from
+Splunk ($N_{\text{train}} = 28{,}188$) and
+49,009 events from OTRF
+($N_{\text{test}} = 49{,}009$).
+There are no common hosts or files between the
+training and evaluation sets as shown in
+Table~\ref{tab:dataset}.
+
+
+\begin{table}[!htbp]
+\centering
+\caption{Summary of Cross-Corpus Endpoint Telemetry Datasets}
+\label{tab:dataset}
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.15}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcc}
+\toprule
+\textbf{Dataset Property} & \textbf{Splunk (Train)} & \textbf{OTRF Mordor (Test)} \\
+\midrule
+Raw parsed log files / archives & 219 files & 127 archives \\
+Total raw parsed events & 154,456 & 606,239 \\
+Sampled benchmark corpus & 95,000 & 95,000 \\
+Observable behavioral events ($N$) & 28,188 & 49,009 \\
+Attack scenarios / distinct hosts & 134 / 89 & 115 / 19 \\
+Host / file overlap & \multicolumn{2}{c}{0 / 0 (Strictly Disjoint)} \\
+MITRE ATT\&CK techniques (unique) & 55 & 64 (39 unseen in train) \\
+Class 0: \texttt{BENIGN} count (\%) & 27,096 (96.13\%) & 43,588 (88.94\%) \\
+Class 1: \texttt{SUSPICIOUS} count (\%) & 163 (0.58\%) & 3,149 (6.43\%) \\
+Class 2: \texttt{MALICIOUS} count (\%) & 929 (3.30\%) & 2,272 (4.64\%) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\textit{Rule-Derived Event-Level Reference Protocol:}
+
+The problem with labeling the events based on the
+attack scenario is that not all the events in the
+archive are related to the attack. There are events
+from the normal activities of the operating system
+during the execution of the attack.
+
+For this reason we use 13 forensic provenance
+categories to give each observable event in OTRF
+a reference label (\texttt{BENIGN},
+\texttt{SUSPICIOUS} or \texttt{MALICIOUS}).
+For the labeling we use the attacker-PID lineage
+(\texttt{process\_guid}, \texttt{parent\_process\_guid},
+\texttt{otrf\_attacker\_pids}), explicit attack
+indicators, persistence registry keys, Sigma matches
+on untrusted binaries and filtering based on the
+trusted OS baseline.
+
+For example, in the OTRF test set we have 30,811
+events related to the normal activities of the OS,
+4,742 events related to the attacker-lineage context,
+3,688 events with high/critical Sigma matches,
+3,520 persistence registry edits and 1,937 events
+with explicit IOC matches.
+
+We did not use the LLM for labeling the events
+in the OTRF test set
+(\texttt{test\_set\_uses\_llm\_labels = false}).
+
+\subsection{Intra-Event Cross-Channel Field Aggregation}
+
+For each observable event we extract 21 behavioural
+features ($x \in \mathbb{R}^{21}$). We use the same
+21 feature definitions in Python for the training
+and in Go for the inference, but when we compared
+the feature extraction in Python and Go we found
+differences in 5 features
+(Section~\ref{sec:additional_audit}).
+
+We have six groups of features based on the type
+of behaviour that we need to represent:
+
+\begin{itemize}
+\raggedright
+    \item \textit{Process and LOLBin Lineage (3):}
+    \texttt{is\_lolbin},
+    \texttt{is\_parent\_lolbin},
+    \texttt{office\_spawns\_lolbin}.
+
+    \item \textit{Command-Line and Obfuscation (6):}
+    \texttt{cmdline\_len},
+    \texttt{cmdline\_entropy},
+    \texttt{cmdline\_arg\_count},
+    \texttt{cmdline\_has\_base64\_pattern},
+    \texttt{suspicious\_token\_hits},
+    \texttt{suspicious\_path\_hit}.
+
+    \item \textit{PowerShell Script Block (2):}
+    \texttt{script\_block\_len},
+    \texttt{script\_block\_entropy}.
+
+    \item \textit{Registry and Target Access (4):}
+    \texttt{persistence\_reg\_hit},
+    \texttt{reg\_key\_len},
+    \texttt{target\_is\_exe\_or\_dll},
+    \texttt{target\_is\_lsass}.
+
+    \item \textit{Network Socket (3):}
+    \texttt{remote\_port},
+    \texttt{is\_remote\_private\_ip},
+    \texttt{is\_uncommon\_port}.
+
+    \item \textit{DNS Tunneling / DGA (3):}
+    \texttt{dns\_query\_len},
+    \texttt{dns\_entropy},
+    \texttt{dns\_subdomain\_count}.
+\end{itemize}
+
+The problem with using only
+\texttt{process\_command\_line} is what happens
+if the payload is not in the command line itself.
+For example, in PowerShell Event ID~4104 we have
+the payload in \texttt{script\_block\_text} and
+in registry events it can be in
+\texttt{registry\_value\_data}.
+
+We take the text from the 3 fields of the event
+and put them in one buffer $S(x)$. When we check
+for Base64 patterns, malicious tokens, persistence
+and LSASS indicators we use $S(x)$ instead of
+the command line alone.
+
+Another case we have is the normal OS binaries
+like \texttt{svchost.exe}, \texttt{csrss.exe},
+\texttt{lsass.exe}, \texttt{msmpeng.exe} and
+\texttt{sysmon64.exe}. For these trusted binaries
+we apply the suppression only if we did not find
+malicious tokens in the event.
+
+Here we calculate the score of the event without
+joining it with other events, so the scoring is
+stateless. We got $22.40\,\mu\text{s}$ for the
+inference and explainability in Go after the
+features of the event were extracted.
+
+\section{Stage 1: LLM-Assisted Soft Knowledge Distillation}
+
+\subsection{Teacher Supervision Protocol}
+
+From the 95,000 Splunk events, after normalization
+and deduplication the number of unique behavioural
+templates was 9,589, so we have a reduction of
+$89.9\%$. The 28,188 observable training events
+are covered by these templates.
+
+For generating the targets of the student we
+studied two cases, one where the targets are
+directly from the LLM and another where we get
+the targets from a rubric informed by the LLM.
+
+\begin{enumerate}
+
+    \item \textit{Raw Cached LLM Teacher:}
+
+    For the first case, the teacher was an OpenAI
+    ChatGPT GPT-4o-class model that we used in
+    November 2026 (temperature = $0.1$).
+    What we need from the LLM is the ID of the
+    template (\texttt{template\_id}), the
+    \texttt{logits} of benign, suspicious and
+    malicious, the \texttt{mitre\_id} and why
+    the LLM made this decision in one sentence
+    (\texttt{rationale}). The output follows
+    a strict JSONL schema.
+
+    In the prompt we told the LLM that the name
+    of the process itself is not enough to flag
+    the event.
+
+    We have two sets of labels to compare the
+    output of the LLM with. With the repaired
+    observable labels we got $93.34\%$ accuracy
+    and $45.38\%$ Macro-F1, but with the raw
+    forensic tags we got $68.36\%$ accuracy
+    and $37.44\%$ Macro-F1.
+
+    We trained the XGBoost student directly on
+    the soft targets from the LLM cache and
+    evaluated it on OTRF. We got an accuracy of
+    $82.92\%$, a Macro-F1 of $37.95\%$ and a
+    ROC-AUC of $0.6881$. The problem here was
+    the poor calibration of classes 1 and 2
+    in the presence of the normal OS events.
+
+    \item \textit{LLM-Informed Semantic-Rubric Soft Teacher:}
+
+    What we need from the teacher is to solve
+    the calibration problem, but at the same
+    time we need to keep the ambiguity between
+    the classes. For example, an administrative
+    script can be used for normal activities
+    or it can be used by an attacker.
+
+    Instead of using the soft targets directly
+    from the LLM, we used the 9,589 rationales
+    from Splunk to design a deterministic rubric
+    that has 8 strata. The output of the rubric
+    is a vector of logits for the 3 classes:
+
+    \begin{equation}
+        z^{(T)}(x) =
+        [z_0^{(T)}, z_1^{(T)}, z_2^{(T)}]^\top.
+    \end{equation}
+
+    For designing and tuning the rules of the
+    rubric we used the Splunk templates only.
+    We did not inspect OTRF during this part
+    and we did not use an external SOC panel.
+
+    For the class assignment we have an order
+    in which we check the rules. We first check
+    the rules of the \texttt{MALICIOUS} class
+    ($c=2$), then the \texttt{SUSPICIOUS} class
+    ($c=1$) and finally the \texttt{BENIGN} class
+    ($c=0$). From this we get the class anchor
+    $y_{\text{clean}}$.
+
+    After determining the class, we use ordered
+    \texttt{if/\allowbreak{}elif/\allowbreak{}else} conditions to assign
+    the event to one stratum within this class,
+    as shown in Table~\ref{tab:rubric_precedence}.
+
+    But there is a limitation in this part.
+    We did not compare our rubric with another
+    rubric written by humans without using the
+    LLM rationales, so we cannot separate the
+    effect of using the LLM from the effect
+    of designing the rules manually.
+
+\end{enumerate}
+\begin{table}[!htbp]
+\centering
+\caption{Strict Non-Overlapping Precedence of the 8-Stratum LLM-Informed Soft Teacher Rubric ($c = y_{\text{clean}}$ Evaluated First: P1 $\succ$ P2 $\succ$ P3)}
+\label{tab:rubric_precedence}
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.08}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{cllc}
+\toprule
+\textbf{Prio.} & \textbf{Class Anchor} & \textbf{Ordered Sub-Stratum (\texttt{if/\allowbreak{}elif/\allowbreak{}else})} & \textbf{Logits $[z_0, z_1, z_2]$} \\
+\midrule
+\multirow{2}{*}{P1} & \multirow{2}{*}{\begin{tabular}[c]{@{}l@{}}\texttt{MALICIOUS}\\ ($c{=}2$)\end{tabular}} & \texttt{tok\_hits}$\ge 3 \lor \text{lsass} \lor \text{pers\_reg}$ & $[-3.5, -1.2, 4.2]$ \\ \cline{3-4}
+ & & All other \texttt{MALICIOUS} events & $[-2.4, \phantom{-}0.3, 3.2]$ \\
+\midrule
+\multirow{3}{*}{P2} & \multirow{3}{*}{\begin{tabular}[c]{@{}l@{}}\texttt{SUSPICIOUS}\\ ($c{=}1$)\end{tabular}} & \texttt{off\_lol} $\lor$ (\texttt{lol}$\land$\texttt{susp\_path}) $\lor$ \texttt{tok}$\ge 1$ & $[-1.4, \phantom{-}2.8, 0.4]$ \\ \cline{3-4}
+ & & \texttt{sb\_ent}$\ge 4.85 \land \text{sb\_len}\ge 350$ & $[-0.6, \phantom{-}2.5, -0.4]$ \\ \cline{3-4}
+ & & All other \texttt{SUSPICIOUS} events & $[-0.8, \phantom{-}2.4, -0.8]$ \\
+\midrule
+\multirow{3}{*}{P3} & \multirow{3}{*}{\begin{tabular}[c]{@{}l@{}}\texttt{BENIGN}\\ ($c{=}0$)\end{tabular}} & (\texttt{sb\_len}$\ge 250 \land \text{sb\_ent}\ge 4.5$) $\lor$ (\texttt{lol}$\land$\texttt{cmd\_ent}$\ge 4.4$) & $[\phantom{-}2.2, \phantom{-}0.9, -2.5]$ \\ \cline{3-4}
+ & & \texttt{is\_lolbin}$>0 \lor \text{sb\_len}>0$ (routine) & $[\phantom{-}3.0, \phantom{-}0.1, -2.8]$ \\ \cline{3-4}
+ & & All other \texttt{BENIGN} events & $[\phantom{-}4.2, -1.8, -3.2]$ \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\textit{Repaired Observable Labels vs.\ Raw Forensic Tags:}
+
+In the rubric we assign the highest logit to the
+class that we get from the rules ($y_{\text{clean}}$),
+so we have:
+
+\begin{equation}
+    \arg\max_c z_c^{(T)}(x) = y_{\text{clean}}.
+\end{equation}
+
+When we evaluated the rubric on the 20\% held-out
+Splunk templates (725 templates and 6,137 events),
+we got a Macro-F1 of $100.0\%$ against
+$y_{\text{clean}}$, a Brier score of $0.0050$
+and an ECE of $0.0192$. But this does not mean
+that the rubric has 100\% independent detection
+accuracy, because the class with the highest
+logit is already defined by $y_{\text{clean}}$.
+
+When we compared $y_{\text{clean}}$ with the raw
+forensic tags on the 28,188 observable Splunk
+events, we found a difference in the labels of
+8,324 events ($29.53\%$). From these events we
+have 8,050 events ($96.7\%$) related to the
+normal activities of the OS, like registry reads
+(3,273 events), benign process starts (2,835
+events) and routine sockets (1,496 events).
+This explains why we got a Macro-F1 of $42.36\%$
+when comparing the rubric with the raw tags.
+
+We trained the XGBoost student on 80\% of the
+Splunk templates and studied how much the student
+agrees with the teacher on the other 725 templates.
+We got an agreement of $98.55\%$ (mean KL
+divergence of $0.0397$, Macro-F1 of $86.38\%$,
+Brier score of $0.0285$ and ECE of $0.0253$).
+
+After training the student on all the Splunk
+templates, the agreement on the training templates
+was $99.86\%$ and we got a retrospective Macro-F1
+of $89.26\%$ on OTRF using seed 42.
+
+To get the soft targets from the teacher logits
+we use softmax with temperature $T$~\cite{b9}:
+
+\begin{equation}
+p_c^{(T)}(x; T) =
+\frac{\exp\left(z_c^{(T)}(x) / T\right)}
+{\sum_{j=0}^{2} \exp\left(z_j^{(T)}(x) / T\right)}.
+\label{eq:temp_scaling}
+\end{equation}
+
+The difference between Hard-KD and Soft-KD is
+what the student learns from. In Hard-KD we take
+the class with the highest probability and use
+a one-hot target, but in Soft-KD we keep the
+probabilities of the 3 classes for the training
+of the tree splits.
+
+\subsection{Soft Cross-Entropy Objective: Exact Gradient and Diagonal Hessian}
+
+The output of the XGBoost student before softmax
+is the raw score of each class (class margin):
+
+$z^{(S)}(x) = [z_0^{(S)}(x), z_1^{(S)}(x),
+z_2^{(S)}(x)]^\top$.
+
+For the student we use softmax with a temperature
+of 1 ($T_S=1$) to get the probabilities of the
+3 classes:
+
+\begin{equation}
+p_c^{(S)}(x) =
+\frac{\exp\left(z_c^{(S)}(x)\right)}
+{\sum_{j=0}^{2} \exp\left(z_j^{(S)}(x)\right)}.
+\label{eq:student_softmax}
+\end{equation}
+
+What we need in the training is to minimize the
+soft cross-entropy between the probabilities
+from the teacher and the probabilities from the
+student. For the $N_{\text{train}}$ observable
+events the loss is:
+
+\begin{equation}
+\mathcal{L}_{\text{KD}}(\Theta) =
+-\frac{1}{N_{\text{train}}}
+\sum_{i=1}^{N_{\text{train}}}
+\sum_{c=0}^{2}
+p_c^{(T)}(x_i; T)
+\log p_c^{(S)}(x_i; \Theta).
+\label{eq:kd_loss}
+\end{equation}
+
+One way of training GBDTs using soft targets is
+to repeat the same event 3 times, each time with
+a different class and the probability of this
+class as the weight (multi-row replication):
+
+$\{(x_i,c,w_{i,c}=p_c^{(T)}(x_i;T))\}_{c=0}^{2}$.
+
+But we have a problem with this method when we
+use row subsampling ($\text{subsample}=0.85$).
+The 3 rows are treated as separate events during
+the sampling. So we can have one or two copies
+of the event without the other copies, and in
+this case we do not preserve the gradient of
+the original event.
+
+Instead of repeating the event 3 times, we use
+a custom objective in XGBoost where we calculate
+the exact gradient and a diagonal approximation
+of the Hessian for each event:
+
+\begin{equation}
+\begin{aligned}
+g_{i,c} &=
+p_c^{(S)}(x_i) - p_c^{(T)}(x_i; T), \\
+h_{i,c} &=
+\max\!\left(
+p_c^{(S)}(x_i)
+\bigl(1-p_c^{(S)}(x_i)\bigr),
+10^{-6}
+\right).
+\end{aligned}
+\label{eq:exact_grad_hess}
+\end{equation}
+
+For the Hessian we only use the diagonal
+entries and not the entries between different
+classes:
+
+$H_{i,c,k} = -p_c^{(S)}(x_i)p_k^{(S)}(x_i)$
+($c \neq k$).
+
+We also set the minimum value of the diagonal
+entries to $10^{-6}$ for numerical stability.
+
+\section{Stage 2: Contrastive Tree-Path Attribution ($\Delta$-XAI)}
+
+\subsection{Mathematical Formulation and Relation to Saabas}
+
+In our XGBoost student we have 3 classes and $M$
+boosting rounds, so the total number of trees is
+$T_{\text{trees}} = 3M$. For each class we have
+a set of trees ($\mathcal{T}_0$, $\mathcal{T}_1$,
+$\mathcal{T}_2$), and the maximum depth of the
+trees is $D$.
+
+We have four steps in our method ($\Delta$-XAI):
+
+\subsubsection{Offline Cover-Weighted Node Expectation}
+
+Before the inference we need to calculate the
+expected value of each node in the trees.
+In the exported XGBoost tree we have a Hessian
+cover weight $C(v)>0$ for each node $v$.
+
+If the node is a leaf, its expected value is
+the leaf weight itself. But if it is an internal
+node, we calculate its value from the values
+and cover weights of its two children.
+
+\begin{equation}
+V(v) =
+\begin{cases}
+w_v, & v \text{ is leaf}, \\
+\dfrac{C(v_L)V(v_L)+C(v_R)V(v_R)}
+{C(v_L)+C(v_R)}, & v \text{ is internal}.
+\end{cases}
+\label{eq:node_value}
+\end{equation}
+
+We calculate these values from the leaves to the
+root. There is no need to calculate them again
+for each event, so we calculate them once in the
+offline stage during the JSON export. The time
+complexity of this step is $O(T_{\text{trees}}L)$,
+where $L$ is the maximum number of leaves in
+a tree.
+
+\subsubsection{Single-Pass Tree-Path Marginal Contribution}
+
+For each event $x$, we have one path from the
+root to the leaf in each tree $t$:
+
+$\text{path}_t(x) = (v_{t,0}, \dots, v_{t,d_t})$,
+where $d_t \leq D$.
+
+When we move from one node to another in the
+tree, we calculate the difference between the
+expected values of the two nodes. This difference
+is added to the contribution of the feature used
+in the split.
+
+We do this for all the trees of class $c$ to get
+the contribution of feature $f$ in this class:
+
+\begin{equation}
+\phi_f^{(c)}(x) =
+\sum_{t \in \mathcal{T}_c}
+\sum_{\substack{k=0 \\
+\text{feat}(v_{t,k})=f}}^{d_t-1}
+\Big(V(v_{t,k+1})-V(v_{t,k})\Big).
+\label{eq:class_phi}
+\end{equation}
+
+Because we only go through one path in each
+tree, the total time complexity is
+$O(T_{\text{trees}}D)$.
+
+What we calculate in
+Eqs.~\eqref{eq:node_value}--\eqref{eq:class_phi}
+is Saabas attribution~\cite{b10}, which is also
+implemented in XGBoost as
+\texttt{approx\_contribs=True}.
+We verified this numerically in
+Section~\ref{sec:stage2_results}.
+
+Our contribution is not the calculation of
+Saabas itself, but how we use the contributions
+to explain the difference between two class
+margins and give hints about the possible MITRE
+ATT\&CK techniques from the active features.
+We implemented this with the inference in Go
+without external dependencies.
+
+\subsubsection{Multi-Class Contrastive Attribution Law}
+
+After the inference we have the predicted class
+$\hat{c} = \arg\max_c p_c^{(S)}(x)$.
+But which class do we use as the reference class
+for the explanation?
+
+If the predicted class is malicious or suspicious
+($\hat{c}\in\{1,2\}$), what we need to know is
+why the model chose one of these classes and
+why it did not choose the benign one, so we use
+\texttt{BENIGN} ($c=0$) as the reference class.
+
+But if the predicted class is benign
+($\hat{c}=0$), we use \texttt{MALICIOUS} ($c=2$)
+as the reference class.
+
+In $\Delta$-XAI we subtract the contribution of
+the feature in the reference class from its
+contribution in the predicted class:
+
+\begin{equation}
+\phi_f^{\text{contrast}}(x) =
+\begin{cases}
+\phi_f^{(\hat{c})}(x)-\phi_f^{(0)}(x),
+& \hat{c} \in \{1,2\}, \\
+\phi_f^{(0)}(x)-\phi_f^{(2)}(x),
+& \hat{c}=0.
+\end{cases}
+\label{eq:contrast_phi}
+\end{equation}
+
+\subsubsection{Contrastive Completeness vs.\ Shapley Consistency}
+
+When we sum the differences between the node
+values along the path, the intermediate values
+cancel each other and we get the difference
+between the leaf value and the root value
+(telescoping sum).
+
+So for each class, when we sum the contributions
+of all the features we get:
+
+$\sum_{f=1}^{F}\phi_f^{(c)}(x) = z_c^{(S)}(x)-E_c$,
+
+where $F=21$ and
+
+$E_c = b_c + \sum_{t \in \mathcal{T}_c}
+V(\text{root}_t)$.
+
+Since we subtract the contributions of the
+reference class from the predicted class,
+the sum of the contrastive contributions is
+the difference between the two class margins
+after subtracting the baseline contrast
+(contrastive completeness).
+
+\begin{equation}
+\begin{aligned}
+\sum_{f=1}^{F}\phi_f^{\text{contrast}}(x)
+&= \bigl(z_{\hat{c}}^{(S)}(x)
+-z_{\text{base}}^{(S)}(x)\bigr) \\
+&\quad - \bigl(E_{\hat{c}}-E_{\text{base}}\bigr).
+\end{aligned}
+\label{eq:contrast_completeness}
+\end{equation}
+
+But having completeness does not mean that
+we have Shapley consistency~\cite{b7}. The
+contribution of each feature can still change
+based on its split order in the tree.
+We studied this problem in
+Section~\ref{sec:root_bias}.
+
+For the SOC analyst we also need to show how
+much each feature contributes to the predicted
+class over the reference class. We take the
+positive contributions and calculate the
+percentage of each one from the sum of all
+positive contributions:
+
+\begin{equation}
+\text{Share}_f(x) =
+\frac{\max(0,\phi_f^{\text{contrast}}(x))}
+{\sum_{j=1}^{F}\max(0,\phi_j^{\text{contrast}}(x))}
+\times 100\%.
+\label{eq:share}
+\end{equation}
+
+If there are no features with positive
+contributions we do not calculate these
+percentages.
+
+Another thing we need to consider is that
+the feature can have a positive contribution
+even if the feature itself is not active in
+the event. But we cannot give the analyst a
+hint about a technique based on a feature
+that is not present.
+
+So for giving MITRE ATT\&CK hints we have
+three conditions, the predicted class is
+malicious or suspicious, the feature is
+active and its contrastive contribution is
+positive (active-feature guardrail).
+
+\begin{equation}
+\mathcal{M}_f(x) =
+\begin{cases}
+T_{\text{MITRE}}(f),
+& \begin{aligned}[t]
+  &\hat{c}\in\{1,2\},\; x_f>0, \\
+  &\phi_f^{\text{contrast}}(x)>0,
+  \end{aligned} \\
+\text{None}, & \text{otherwise}.
+\end{cases}
+\label{eq:mitre_guardrail}
+\end{equation}
+
+These are hints about the possible techniques
+and not a confirmation that a specific attack
+sub-technique was executed. Because we deal
+with each event separately, we do not have
+the context of the other events that may be
+needed to confirm the technique.
+
+For this reason we call them
+\textit{Feature-Based MITRE Technique Hints}
+(Table~\ref{tab:mitre_hints}).
+
+The 12 technique IDs that we use are from
+the MITRE ATT\&CK Enterprise Matrix v15
+(2024)~\cite{b5} and are still valid in
+v20.1 (November 2026)~\cite{mitre2026v20}.
+
+\begin{table}[!htbp]
+\centering
+\caption{Feature-Based MITRE ATT\&CK Technique Hints (v15 / v20.1 Compatible)}
+\label{tab:mitre_hints}
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{1.1}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcl}
+\toprule
+\textbf{Active Behavioral Feature} & \textbf{Candidate TTP} & \textbf{Security Rationale (Hint Scope)} \\
+\midrule
+\texttt{is\_lolbin} & T1218 & Signed binary proxy execution \\
+\texttt{is\_parent\_lolbin} & T1059 & Command/scripting parent spawn \\
+\texttt{office\_spawns\_lolbin} & T1204.002 & Malicious document child execution \\
+\texttt{cmdline\_has\_base64\_pattern} & T1027 & Encoded/obfuscated command payload \\
+\texttt{cmdline\_entropy} & T1027 & High-entropy obfuscated arguments \\
+\texttt{suspicious\_token\_hits} & T1059.001 & PowerShell / attack flag tokens \\
+\texttt{suspicious\_path\_hit} & T1036 & Execution from user-writable path \\
+\texttt{script\_block\_entropy} & T1059.001 & Obfuscated PowerShell script block \\
+\texttt{persistence\_reg\_hit} & T1547.001 & Registry Run/Service persistence \\
+\texttt{target\_is\_lsass} & T1003.001 & LSASS credential memory access \\
+\texttt{is\_uncommon\_port} & T1571 & Non-standard outbound C2 port \\
+\texttt{dns\_entropy} & T1071.004 & High-entropy DNS tunneling / DGA \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\section{Historical Cross-Corpus Evaluation}
+
+We used OTRF during the development of the model
+to select the temperature, so the results in this
+section are from a retrospective evaluation of
+the archived models on the two corpora.
+
+\subsection{Experimental Setup and Reproducibility}
+
+For the experiments we used a Windows 64-bit
+workstation with a 13th Gen Intel Core i7-13650HX
+CPU (14 physical cores and 20 logical threads)
+and 16\,GB RAM (15.7\,GB usable). The versions
+we used were Python 3.12.10, XGBoost 3.4.1
+and Go 1.26.5 (\texttt{windows/\allowbreak{}amd64}).
+
+For measuring the execution time in Go, we
+compiled the code using \texttt{go build} and
+ran one warm-up pass before the measurement.
+We have 450 events and we ran them 200 times,
+so the total number of executions was 90,000.
+
+The problem with measuring the time of one event
+on Windows is the clock resolution when the
+execution time is less than one millisecond.
+For this reason we calculate P50, P95 and P99
+from the average execution time of each of the
+200 passes.
+
+For XGBoost we measured the execution time
+using one thread (\texttt{nthread=1}) and
+using 20 threads (\texttt{nthread=20}).
+We studied three cases, the first one is
+creating a new \texttt{DMatrix} for each event,
+the second one is using a pre-allocated one-row
+\texttt{DMatrix}, and the third one is processing
+the events in a batch. We measured the time of
+feature extraction separately.
+
+For the models in Stage~1 we used the same
+hyperparameters. The number of boosting rounds
+was $M=220$ ($T_{\text{trees}}=660$), with
+$D=6$, $\eta=0.08$, $\text{subsample}=0.85$,
+$\text{colsample\_bytree}=0.85$,
+$\text{min\_child\_weight}=3$, $\lambda=1.5$
+and \texttt{tree\_method=hist}.
+
+We report the results using seed 42 and the
+mean results after training the model 5 times
+with different seeds
+($\{42,123,456,789,2026\}$).
+We also compared the models across 15 paired
+seeds using Holm--Bonferroni correction and
+Cohen's $d$. For the cluster bootstrapping
+we used the 115 attack scenarios in OTRF.
+
+\textit{Artifact Availability:}
+
+The research artifact contains the following files:
+
+\begin{itemize}
+\raggedright
+
+    \item Dataset preparation and importing the
+    teacher labels:
+    \texttt{ml\_\allowbreak{}pipeline/\allowbreak{}build\_\allowbreak{}95k\_\allowbreak{}datasets.py},
+    \texttt{ml\_\allowbreak{}pipeline/\allowbreak{}import\_\allowbreak{}teacher\_\allowbreak{}batches.py}.
+
+    \item The code we used to train the student
+    (Stage~1) and measure the performance of
+    the explanation methods (Stage~2):
+    \texttt{ml\_\allowbreak{}pipeline/\allowbreak{}stage1\_\allowbreak{}soft\_\allowbreak{}distillation.py},
+    \texttt{ml\_\allowbreak{}pipeline/\allowbreak{}stage2\_\allowbreak{}xai\_\allowbreak{}benchmark.py}.
+
+    \item The inference and feature extraction
+    were implemented in Go without external
+    dependencies. We include their code, the
+    downloader and the script used to test
+    the runtime:
+    \texttt{go\_\allowbreak{}runtime/\allowbreak{}inference/\allowbreak{}main.go},
+    \texttt{go\_\allowbreak{}runtime/\allowbreak{}extraction/\allowbreak{}main.go},
+    \texttt{go\_\allowbreak{}runtime/\allowbreak{}download/\allowbreak{}main.go},
+    \texttt{reproducibility/\allowbreak{}runtime\_\allowbreak{}smoke.py}.
+
+    \item The three models exported with their
+    cover values and the labels that we got
+    from the LLM:
+    \texttt{models/\allowbreak{}xgb\_\allowbreak{}v1\_\allowbreak{}baseline.json},
+    \texttt{models/\allowbreak{}xgb\_\allowbreak{}v1\_\allowbreak{}hard\_\allowbreak{}kd.json},
+    \texttt{models/\allowbreak{}xgb\_\allowbreak{}v1\_\allowbreak{}soft\_\allowbreak{}kd.json},
+    \texttt{datasets/\allowbreak{}teacher\_\allowbreak{}labels/\allowbreak{}llm\_\allowbreak{}teacher\_\allowbreak{}labels.jsonl}.
+
+    \item The leakage audit that we did before
+    using the third corpus:
+    \texttt{datasets/\allowbreak{}interim/\allowbreak{}windows\_\allowbreak{}apt\_\allowbreak{}2025\_\allowbreak{}acquisition\_\allowbreak{}audit.json}.
+
+\end{itemize}
+
+In the artifact we have the summaries of the
+follow-up experiments and a provenance manifest.
+For the historical results with different seeds,
+what we have in the paper is the aggregate results,
+not the original logs for each seed. The scripts
+can be used to rerun the experiments, but the
+results of the rerun are written separately and
+the frozen models are not changed.
+
+For testing the Go implementation we have two
+cases. First case is testing the exported models
+that we already have, and the second case is
+training new models and testing them after the
+export.
+
+We have 660 trees in each of the three archived
+models. For each model we used 128 synthetic
+vectors as the input in both Go and the Python
+tree traversal implementation. The predicted
+labels were the same and the maximum residual
+for contrastive completeness in the three
+models was $1.25\times10^{-14}$.
+
+For the second case we trained two models,
+each one has 36 trees, but one was trained
+using hard targets and the other using soft
+targets. After exporting these models we used
+240 finite input vectors per model to compare
+the results from Go with native XGBoost.
+
+There was no difference in the class decisions.
+The maximum difference between the probabilities
+was less than $1.4\times10^{-7}$ and for the
+approximate contrastive contributions it was
+less than $3.7\times10^{-7}$. We also tested
+the normalized feature extractor on 6 fixtures
+and all the tests passed.
+
+But what we are testing here is if the model
+after the export works as expected, so these
+tests are for the implementation and not for
+reproducing the accuracy on the datasets or
+the historical latency results.
+
+\subsection{Stage 1 Results: Soft-KD, Practical Significance, and Circularity Audit}
+
+For Stage~1 we have the results of the models
+on the 49,009 observable OTRF events in
+Tables~\ref{tab:stage1_main}--\ref{tab:stage1_ablations}
+and Fig.~\ref{fig:confusion_matrices}.
+
+\begin{table*}[!tp]
+\centering
+\caption{Main Stage 1 Teacher Comparison on 3-Class OTRF ($N = 49{,}009$) and PID-Labeled OTRF Subset ($N = 2{,}677$, 5-Seed Mean $\pm$ SD)}
+\label{tab:stage1_main}
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.15}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccccccc}
+\toprule
+\textbf{Teacher Supervision Strategy} & \textbf{Acc. (\%)} & \textbf{Macro-F1 (\%)} & \textbf{Susp. F1 (\%)} & \textbf{Mal. F1 (\%)} & \textbf{PR-AUC} & \textbf{Brier} & \textbf{PID-subset F1} & \textbf{PID-subset AUC} \\
+\midrule
+1a. Raw Sigma (No LLM) & 87.63 $\pm$ 0.06 & 33.42 $\pm$ 0.12 & 0.75 $\pm$ 0.17 & 6.07 $\pm$ 0.32 & 0.5581 & 0.2094 & 3.29 $\pm$ 0.15\% & 0.6870 \\
+1b. Human 717-Rule Sigma + OS Whitelist & 87.74 $\pm$ 0.05 & 33.63 $\pm$ 0.13 & 0.92 $\pm$ 0.19 & 6.38 $\pm$ 0.29 & 0.5790 & 0.2041 & 3.28 $\pm$ 0.32\% & 0.7796 \\
+1c. Direct Raw LLM Cache (No Rubric) & 82.89 $\pm$ 0.14 & 37.85 $\pm$ 0.17 & 12.14 $\pm$ 0.31 & 10.48 $\pm$ 0.25 & 0.4912 & 0.2410 & \textbf{93.50 $\pm$ 0.09\%} & 0.8474 \\
+\midrule
+2a. LLM-Informed Hard-KD (Argmax) & 96.30 $\pm$ 0.11 & 88.53 $\pm$ 0.24 & 71.37 $\pm$ 0.68 & \textbf{96.23 $\pm$ 0.08} & 0.9258 & 0.0608 & \textbf{96.24 $\pm$ 0.08\%} & \textbf{0.9653} \\
+2b. Uniform Label Smoothing ($\epsilon{=}0.05$) & 96.46 $\pm$ 0.04 & 88.89 $\pm$ 0.12 & 72.34 $\pm$ 0.41 & 96.25 $\pm$ 0.09 & 0.9175 & 0.0602 & 95.99 $\pm$ 0.09\% & 0.9446 \\
+2c. Uniform Label Smoothing ($\epsilon{=}0.10$) & \textbf{96.50 $\pm$ 0.04} & 89.03 $\pm$ 0.13 & 72.61 $\pm$ 0.41 & \textbf{96.39 $\pm$ 0.13} & 0.8966 & 0.0639 & 96.21 $\pm$ 0.10\% & 0.9477 \\
+\midrule
+\textbf{3a. Analytical Soft-KD ($T{=}1.0$, Proposed)} & \textbf{96.49 $\pm$ 0.19} & \textbf{89.17 $\pm$ 0.50} & \textbf{73.30 $\pm$ 1.22} & 96.13 $\pm$ 0.22 & \textbf{0.9480} & \textbf{0.0531} & 95.78 $\pm$ 0.09\% & 0.9497 \\
+3b. Analytical Soft-KD ($T{=}1.2$, Proposed) & 96.43 $\pm$ 0.16 & 89.01 $\pm$ 0.46 & 72.77 $\pm$ 0.97 & 96.20 $\pm$ 0.37 & 0.9473 & 0.0533 & 95.81 $\pm$ 0.11\% & 0.9504 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+When we trained the model using the raw Sigma labels,
+we got a mean Macro-F1 of $33.42\% \pm 0.12\%$.
+But when we used the hard targets from the rubric
+(Hard-KD), we got $88.53\% \pm 0.24\%$. So most
+of the improvement in Macro-F1 was from changing
+the labels that the model learns from.
+
+With Soft-KD ($T=1.0$) we got a mean Macro-F1 of
+$89.17\% \pm 0.50\%$ and $89.26\%$ using seed 42.
+We also got an improvement in the F1 of the
+\texttt{SUSPICIOUS} class ($73.30\% \pm 1.22\%$)
+and the lowest Brier score ($0.0531$).
+
+When we changed the temperature to $T=1.2$,
+we got an F1 of $96.52\%$ for the
+\texttt{MALICIOUS} class using seed 42.
+The mean F1 for this class across the 5 seeds
+was $96.20\% \pm 0.37\%$. The FPR from
+\texttt{BENIGN} to \texttt{MALICIOUS} was
+$0.09\%$ using seed 42.
+
+\textit{Practical Significance, Label Smoothing, and Cross-Host Stability:}
+
+To study the difference between soft and hard
+targets we trained the models using 15 paired
+seeds
+($\mathcal{S}=\{42,123,456,789,2026,\allowbreak 101,202,303,404,505,\allowbreak 606,707,808,909,1010\}$)
+and used Holm--Bonferroni correction.
+
+With Soft-KD ($T=1.0$) the improvement in
+Macro-F1 was 0.65 points ($d=1.15$,
+$p_{\text{Holm}}=0.0011$), and for the
+\texttt{SUSPICIOUS} class the improvement
+in F1 was 1.97 points ($d=1.28$,
+$p_{\text{Holm}}=0.0006$).
+
+But the difference between soft and hard
+targets is not only in the F1. For Macro PR-AUC
+we got $94.77\%$ with soft targets and $92.69\%$
+with hard targets (2.08 points, $d=3.11$,
+$p<10^{-5}$). The Macro ROC-AUC increased
+from $98.25\%$ to $99.19\%$ (0.94 points,
+$d=4.59$), and the Brier score decreased from
+$0.0603$ to $0.0528$ ($d=-3.51$).
+
+We also need to know how many alerts the model
+can detect when we keep the FPR low. At an FPR
+of $0.5\%$, the alert recall was $78.94\%$ with
+Hard-KD and $80.95\%$ with Soft-KD ($d=3.15$).
+At an FPR of $1.0\%$ we got $79.50\%$ and
+$81.15\%$ respectively ($d=2.75$).
+
+We studied the custom objective and multi-row
+replication using the same 15 seeds. With
+$\text{subsample}=0.85$ we got a difference of
+1.14 Macro-F1 points in favour of the custom
+objective ($p_{\text{Holm}}=0.00003$).
+But what happens if we do not use row
+subsampling? With $\text{subsample}=1.0$
+the custom objective still gave us an
+improvement of 0.65 points
+($p_{\text{Holm}}=0.0037$).
+
+Another comparison we did was between the soft
+targets from the rubric and uniform label
+smoothing. We used two values of $\epsilon$
+(0.05 and 0.10) for label smoothing, and
+compared the results with our asymmetric
+soft targets.
+
+For PR-AUC we got $0.9480$ using our soft
+targets and $0.9175$ and $0.8966$ using label
+smoothing. For the Brier score we got $0.0531$
+compared with $0.0602$ and $0.0639$.
+The F1 of the \texttt{SUSPICIOUS} class was
+$73.30\%$ with our soft targets, compared with
+$72.34\%$ and $72.61\%$ with label smoothing.
+
+For the evaluation across hosts we studied
+the performance of Soft-KD ($T=1.0$) on each
+of the 19 hosts in OTRF separately. We got
+a mean accuracy of $98.00\% \pm 3.02\%$
+and a mean Macro-F1 of $88.33\% \pm 15.32\%$.
+So the performance of the model is not the
+same across the hosts, especially when we
+look at the variance in Macro-F1.
+
+\begin{figure*}[!bp]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+    cell/.style={rectangle, draw=black!40, minimum width=1.45cm, minimum height=0.92cm, align=center, font=\scriptsize, inner sep=1pt},
+    lbl/.style={font=\scriptsize\bfseries, text=black},
+    ttl/.style={font=\footnotesize\bfseries, text=black}
+]
+\newcommand{\cmcell}[6]{%
+    \node[cell, fill=black!#3, text=#4] at (#1*1.45, -#2*0.92) {\textbf{#5}\\[-1pt]{\tiny(#6)}};%
+}
+\begin{scope}[xshift=0cm]
+    \node[ttl] at (1.45, 0.85) {(a) Baseline Nondistilled (Raw Sigma)};
+    \cmcell{0}{0}{78}{white}{98.27\%}{42,834} \cmcell{1}{0}{2}{black}{0.62\%}{271}   \cmcell{2}{0}{3}{black}{1.11\%}{483}
+    \cmcell{0}{1}{77}{white}{97.59\%}{3,073}  \cmcell{1}{1}{2}{black}{0.51\%}{16}    \cmcell{2}{1}{4}{black}{1.91\%}{60}
+    \cmcell{0}{2}{76}{white}{96.26\%}{2,187}  \cmcell{1}{2}{0}{black}{0.00\%}{0}     \cmcell{2}{2}{6}{black}{3.74\%}{85}
+    \node[lbl, anchor=east] at (-0.82, 0.00)  {BEN};
+    \node[lbl, anchor=east] at (-0.82, -0.92) {SUSP};
+    \node[lbl, anchor=east] at (-0.82, -1.84) {MAL};
+    \node[lbl, rotate=90]   at (-1.75, -0.92) {True Class};
+    \node[lbl] at (0.00, -2.55) {BEN};
+    \node[lbl] at (1.45, -2.55) {SUSP};
+    \node[lbl] at (2.90, -2.55) {MAL};
+    \node[lbl] at (1.45, -2.95) {Predicted Class};
+\end{scope}
+
+\begin{scope}[xshift=5.15cm]
+    \node[ttl] at (1.45, 0.85) {(b) LLM Hard-KD (Argmax)};
+    \cmcell{0}{0}{78}{white}{98.36\%}{42,874} \cmcell{1}{0}{4}{black}{1.56\%}{681}    \cmcell{2}{0}{1}{black}{0.08\%}{33}
+    \cmcell{0}{1}{26}{black}{31.88\%}{1,004}  \cmcell{1}{1}{55}{white}{66.91\%}{2,107} \cmcell{2}{1}{3}{black}{1.21\%}{38}
+    \cmcell{0}{2}{5}{black}{3.57\%}{81}       \cmcell{1}{2}{2}{black}{0.88\%}{20}     \cmcell{2}{2}{75}{white}{95.55\%}{2,171}
+    \node[lbl] at (0.00, -2.55) {BEN};
+    \node[lbl] at (1.45, -2.55) {SUSP};
+    \node[lbl] at (2.90, -2.55) {MAL};
+    \node[lbl] at (1.45, -2.95) {Predicted Class};
+\end{scope}
+
+\begin{scope}[xshift=10.30cm]
+    \node[ttl] at (1.45, 0.85) {(c) LLM Soft-KD ($T{=}1.0$, Proposed)};
+    \cmcell{0}{0}{79}{white}{98.53\%}{42,949} \cmcell{1}{0}{3}{black}{1.36\%}{592}    \cmcell{2}{0}{1}{black}{0.11\%}{47}
+    \cmcell{0}{1}{24}{black}{29.44\%}{927}    \cmcell{1}{1}{57}{white}{69.39\%}{2,185} \cmcell{2}{1}{3}{black}{1.17\%}{37}
+    \cmcell{0}{2}{5}{black}{3.48\%}{79}       \cmcell{1}{2}{2}{black}{0.62\%}{14}     \cmcell{2}{2}{76}{white}{95.91\%}{2,179}
+    \node[lbl] at (0.00, -2.55) {BEN};
+    \node[lbl] at (1.45, -2.55) {SUSP};
+    \node[lbl] at (2.90, -2.55) {MAL};
+    \node[lbl] at (1.45, -2.95) {Predicted Class};
+\end{scope}
+\end{tikzpicture}%
+}
+\caption{Row-normalized recall (\%) and raw event counts (in parentheses) across the retrospective OTRF Mordor evaluation corpus ($N = 49{,}009$, zero host overlap) for (a) Baseline Nondistilled XGBoost, (b) LLM Hard-Distilled XGBoost, and (c) proposed Analytical LLM Soft-KD XGBoost ($T = 1.0$).}
+\label{fig:confusion_matrices}
+\end{figure*}
+
+\textit{PID-Based Binary Validation ($N=2{,}677$, 5 Seeds):}
+
+We have a problem with 5 of the 13 provenance
+categories in OTRF because some of the indicators
+used for labeling are also used as input features
+in our model.
+
+For this reason we studied another case where
+the labels do not depend on these features.
+We used only the \texttt{pid} and \texttt{ppid}
+and matched them with \texttt{otrf\_attacker\_pids}
+from the official OTRF YAML files. From this we
+got 1,585 events associated with attacker processes
+and 1,092 benign events that are not from the
+OS baseline.
+
+We studied the three students 5 times with
+different seeds (Table~\ref{tab:stage1_main}).
+The student trained using the 717 Sigma+OS rules
+got an F1 of $3.28\% \pm 0.32\%$, but when we
+used the targets directly from the LLM we got
+$93.50\% \pm 0.09\%$ with a ROC-AUC of $0.8474$.
+With the soft targets from the LLM-informed
+rubric we got $95.78\% \pm 0.09\%$ and a
+ROC-AUC of $0.9497$.
+
+We also studied the model without the 5 features
+that overlap with the provenance categories.
+The F1 was still $94.53\% \pm 0.53\%$ and the
+ROC-AUC was $0.9440$.
+
+But what we are detecting in this experiment
+is the association of the event with an attacker
+process, and this does not necessarily mean that
+the behaviour of the event itself is malicious.
+
+\textit{3-Class Label-Feature Circularity Ablation (5 Seeds):}
+
+For the 3-class evaluation we need to know how
+much the model depends on the features that
+overlap with the rules used for labeling OTRF.
+
+We removed the following 5 features:
+\texttt{persistence\_reg\_hit},
+\texttt{suspicious\_token\_hits},
+\texttt{suspicious\_path\_hit},
+\texttt{target\_is\_lsass} and
+\texttt{cmdline\_has\_base64\_pattern}.
+
+After removing these features, the mean Macro-F1
+across the 5 seeds decreased from $89.17\%$ to
+$73.63\% \pm 0.67\%$
+(Table~\ref{tab:stage1_ablations}).
+
+We studied the model again after removing another
+3 binary features (\texttt{is\_uncommon\_port},
+\texttt{office\_spawns\_lolbin} and
+\texttt{is\_lolbin}), and we got a Macro-F1 of
+$54.86\% \pm 0.54\%$.
+
+Another case we studied was the attacker lineage
+when propagated up to two hops
+(\texttt{in\_attacker\_lineage}). In this subset
+we have 12,750 events, but some of these events
+are normal OS reads from child processes.
+
+The ROC-AUC in this case dropped to $0.5256$.
+The problem here is that we score each event
+separately, so the model does not have the context
+of the other events in the attacker lineage.
+This shows one of the limitations of stateless
+single-event scoring.
+
+\begin{table}[!htbp]
+\centering
+\caption{Stage 1 Objective, Label-Feature Circularity, and Generalization Ablations (Soft-KD $T{=}1.0$, 5-Seed Mean $\pm$ SD)}
+\label{tab:stage1_ablations}
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{1.12}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Ablation / Evaluation Subset} & \textbf{Acc. (\%)} & \textbf{Macro-F1 (\%)} & \textbf{Susp. F1 (\%)} & \textbf{Mal. F1 (\%)} \\
+\midrule
+Analytical Soft-KD ($\text{sub}{=}0.85$, seed-42) & 96.54 & 89.26 & 73.57 & 96.10 \\
+Multi-Row Replication ($\text{sub}{=}0.85$) & 96.15 $\pm$ 0.19 & 88.12 $\pm$ 0.56 & 70.88 $\pm$ 1.25 & 95.59 \\
+Analytical Soft-KD ($\text{sub}{=}1.0$) & \textbf{96.48 $\pm$ 0.16} & \textbf{89.11 $\pm$ 0.47} & \textbf{73.01 $\pm$ 1.13} & \textbf{96.55} \\
+Multi-Row Replication ($\text{sub}{=}1.0$) & 96.23 $\pm$ 0.09 & 88.36 $\pm$ 0.22 & 70.83 $\pm$ 0.62 & 95.94 \\
+\midrule
+16-Feature Tier-1 (Five Removed)$^\dagger$ & 93.17 $\pm$ 0.15 & 73.63 $\pm$ 0.67 & 57.66 $\pm$ 1.65 & 66.22 $\pm$ 1.27 \\
+13-Feature Residual Subset & 89.82 $\pm$ 0.12 & 54.86 $\pm$ 0.54 & 53.78 $\pm$ 1.60 & 15.53 $\pm$ 0.24 \\
+\midrule
+Zero-Payload-Overlap ($N{=}42{,}849$) & 96.00 $\pm$ 0.23 & 89.05 $\pm$ 0.51 & 73.12 $\pm$ 1.23 & 96.25 $\pm$ 0.22 \\
+39 Unseen MITRE TTPs ($N{=}7{,}876$) & 93.09 $\pm$ 0.10 & 88.12 $\pm$ 0.52 & 78.41 $\pm$ 0.29 & 90.04 $\pm$ 1.26 \\
+\bottomrule
+\multicolumn{5}{l}{\footnotesize $^\dagger$16-Feature Tier-1 achieves $94.53\% \pm 0.53\%$ F1 ($0.9440$ ROC-AUC) on the OTRF attacker-PID subset.} \\
+\end{tabular}%
+}
+\end{table}
+
+\textit{Student Model Architecture Comparison:}
+
+Why did we use XGBoost as the student model?
+We studied other models using the same 21 features,
+Logistic Regression, Random Forest (220 trees with
+$D=12$) and HistGradientBoosting (220 iterations
+with $D=6$). The results of the comparison are
+shown in Table~\ref{tab:model_benchmark}.
+
+With hard labels we got a slightly higher Macro-F1
+using HistGradientBoosting ($89.94\%$), but the
+highest Macro PR-AUC was with XGBoost Soft-KD
+($0.9454$).
+
+Another thing we compared was the inference time
+in Python when dealing with one event at a time
+using one thread. With XGBoost we got
+$204.35\,\mu\text{s}$ and with HistGradientBoosting
+we got $430.60\,\mu\text{s}$, so XGBoost was
+$2.1\times$ faster.
+
+The other reason for using XGBoost is that we can
+use our custom objective to train the model on
+soft targets and export the trees with their cover
+values in JSON format. We use these values for the
+inference and explainability in Go
+($22.40\,\mu\text{s}$).
+
+\begin{table*}[!tp]
+\centering
+\caption{Student Model Architecture Comparison on Identical 21 Features (Seed-42, 1-Thread Python Streaming Latency)}
+\label{tab:model_benchmark}
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.12}
+\resizebox{0.94\textwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Model Family} & \textbf{Macro-F1} & \textbf{PR-AUC} & \textbf{Brier} & \textbf{PID-subset F1} & \textbf{Stream ($\mu$s)} \\
+\midrule
+Logistic Regression (Hard) & 84.28\% & 0.9104 & 0.0621 & 96.65\% & 483.36 \\
+Random Forest ($220, D{=}12$) & 88.91\% & 0.9163 & 0.0599 & \textbf{97.07\%} & 27,180.18 \\
+HistGradientBoosting ($220, D{=}6$) & \textbf{89.94\%} & 0.9350 & \textbf{0.0470} & 96.86\% & 430.60 \\
+XGBoost Hard-KD ($220, D{=}6$) & 87.95\% & 0.9206 & 0.0633 & 96.23\% & 200.16 \\
+\textbf{XGBoost Soft-KD ($T{=}1.0$)} & 89.18\% & \textbf{0.9454} & 0.0545 & 95.96\% & \textbf{204.35} (Go: \textbf{22.40}) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+\textit{Payload Leakage, Unseen TTPs, and PowerShell 4104 Error Analysis:}
+
+Even if we do not have common hosts between Splunk
+and OTRF, we can still have the same payload in the
+two datasets. In OTRF we have 22,889 events with
+non-empty payloads, and when we compared their
+normalized payload hashes with Splunk we found
+6,160 common payload events ($26.91\%$).
+
+We removed these 6,160 events and evaluated Soft-KD
+($T=1.0$) on the remaining 42,849 events where we
+have no payload overlap. We got a mean Macro-F1 of
+$89.05\% \pm 0.51\%$ and an F1 of
+$96.25\% \pm 0.22\%$ for the \texttt{MALICIOUS}
+class.
+
+Another thing we studied was how the model performs
+on events related to techniques that we do not have
+in the training corpus. In OTRF we have 7,876 events
+related to 39 MITRE techniques that are not in Splunk.
+The mean severity Macro-F1 on these events was
+$88.12\% \pm 0.52\%$. We also used the 115 OTRF
+scenarios for cluster bootstrapping and got a
+Macro-F1 of $88.47\%$ ($95\%$ CI
+$[88.31\%, 88.62\%]$).
+
+After the evaluation we studied the events that
+the model classified incorrectly. From the 927
+false negatives of the \texttt{SUSPICIOUS} class,
+867 ($93.5\%$) were PowerShell Event ID~4104.
+Also from the 592 events that were benign but
+the model classified as suspicious, 575 ($97.1\%$)
+were from the same Event ID.
+
+The problem here is in the features that we extract
+from the short PowerShell scripts. The suspicious
+scripts that the model missed had zero token hits,
+a mean length of 270.7 characters and an entropy
+of 4.887. For the benign scripts classified as
+suspicious we got a mean length of 501.6 characters
+and an entropy of 5.095. But for the suspicious
+scripts that the model detected, the mean length
+was 12,203.1 characters.
+
+We studied if changing the threshold or the weight
+of the suspicious class could solve this problem.
+When we changed the threshold
+($\tau \in [0.20, 0.50]$), the F1 of the
+\texttt{SUSPICIOUS} class decreased to $64.87\%$.
+We also changed the class weight
+($w_1 \in \{2.0, 3.0\}$) and got an F1 between
+$69.67\%$ and $69.83\%$.
+
+From these results the problem seems to be in how
+we represent the behaviour of the short PowerShell
+script blocks using our features, and not only
+in the threshold or the class weight.
+
+\subsection{Stage 2 Results: Equivalence to \texttt{approx\_contribs}, Latency, and Faithfulness}
+\label{sec:stage2_results}
+
+For the evaluation of $\Delta$-XAI we used the
+Soft-KD model ($T=1.0$) that has 660 trees with
+a maximum depth of 6 ($D=6$).
+
+We compared our Go implementation with the
+contrastive contributions from XGBoost
+\texttt{approx\_contribs=True}, exact TreeSHAP
+and LIME using 500 perturbations
+($N_{\text{LIME}}=500$). The results are shown
+in Table~\ref{tab:stage2_main} and
+Fig.~\ref{fig:speed_comparison}.
+\begin{table*}[!tp]
+\centering
+\caption{Stage~2 Comparison on Canonical 660-Tree ($D=6$) Soft-KD ($T=1.0$) Model (1-Thread Streaming Unless Noted; 10-Seed Balanced-Slice Fidelity \& MITRE Hit@1/3; Full-Population $N{=}2{,}478$ MITRE Hit@1 is 63.03\%, Multi-Candidate $N{=}1{,}693$ is 90.61\%)}
+\label{tab:stage2_main}
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{1.15}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccccccc}
+\toprule
+\textbf{Attribution Method / Baseline} & \textbf{Complexity} & \textbf{Latency ($\mu$s, P99)} & \textbf{vs.\ Go} & \textbf{Top-1 Match} & \textbf{Top-3 Jaccard} & \textbf{Cosine Sim.} & \textbf{Del / Ins AUC} & \textbf{MITRE Hit@1/3} \\
+\midrule
+\textbf{Go Contrastive $\Delta$-XAI (1T, 200-pass)} & $O(T_{\text{trees}} D)$ & \textbf{22.40 $\pm$ 1.55} (26.62) & \textbf{1.0$\times$} & 90.53 $\pm$ 1.29\% & 0.9106 $\pm$ 0.008 & \textbf{0.9870 $\pm$ 0.0004} & \textbf{0.0530} / \textbf{0.8117} & 70.14\% / 70.48\% \\
+\midrule
+XGBoost \texttt{approx\_contribs} (1T Stream) & $O(T_{\text{trees}} D)$ & 934.01 (1,214.4) & 41.7$\times$ & 90.22\% & 0.9093 & 0.9881 & 0.0532 / 0.8103 & 70.23\% / 70.99\% \\
+XGBoost \texttt{approx\_contribs} (1T Prealloc) & $O(T_{\text{trees}} D)$ & 501.34 (854.2) & 22.4$\times$ & 90.22\% & 0.9093 & 0.9881 & 0.0532 / 0.8103 & 70.23\% / 70.99\% \\
+XGBoost \texttt{approx\_contribs} (1T / 20T Batch) & $O(T_{\text{trees}} D)$ & 103.40 / 15.80 & 4.6$\times$ / 0.71$\times$ & 90.22\% & 0.9093 & 0.9881 & 0.0532 / 0.8103 & 70.23\% / 70.99\% \\
+\midrule
+Exact TreeSHAP (1T Stream / Prealloc)~\cite{b7} & $O(T_{\text{trees}} L D^2)$ & 1,818.8 / 1,712.7 & 81.2$\times$ / 76.5$\times$ & 100.00\% & 1.0000 & 1.0000 & \textbf{0.0527} / \textbf{0.8130} & 70.23\% / 70.99\% \\
+Exact TreeSHAP (1T / 20T Batch)~\cite{b7} & $O(T_{\text{trees}} L D^2)$ & 1,043.4 / 131.5 & 46.6$\times$ / 5.9$\times$ & 100.00\% & 1.0000 & 1.0000 & 0.0527 / 0.8130 & 70.23\% / 70.99\% \\
+\midrule
+LIME Tabular ($N_{\text{LIME}} = 500$)~\cite{b6} & $O(N_{\text{LIME}} T_{\text{trees}} D)$ & 4,994.80 & 223.0$\times$ & 32.67\% & 0.2013 & 0.3189 & --- & 58.40\% / 64.12\% \\
+\midrule
+Ablation A: Uniform 0.5 Node Weights & $O(T_{\text{trees}} D)$ & 23.85 & 1.0$\times$ & 39.11\% & 0.3609 & 0.4311 & --- & 48.09\% / 61.45\% \\
+Ablation B: Contrast vs.\ Runner-Up & $O(T_{\text{trees}} D)$ & 23.80 & 1.0$\times$ & 76.00\% & 0.5136 & 0.7348 & --- & 64.12\% / 67.94\% \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\begin{enumerate}
+
+    \item \textit{Equivalence to Contrastive Saabas:}
+
+    We need to check if the contributions we calculate
+    in Go are the same as the contrastive contributions
+    we get from XGBoost \texttt{approx\_contribs=True}.
+    For this comparison we used a stratified sample
+    of 450 events.
+
+    The maximum absolute difference between the
+    contributions was $1.63\times10^{-6}$ and the
+    mean absolute difference was $3.45\times10^{-8}$,
+    so the contributions agree within float32 precision.
+    For the feature with the highest contribution
+    (Top-1), we got a match of $100.0\%$, and for
+    both cosine similarity and Spearman correlation
+    we got $1.0000$.
+
+    We also checked the completeness of the
+    contributions for each class and the error was
+    $\leq 7.55\times10^{-15}$. Since we subtract
+    the contributions of two classes in $\Delta$-XAI,
+    the bound on the contrastive residual is
+    $1.51\times10^{-14}$.
+
+    \item \textit{Latency Benchmarking:}
+
+    For the execution time we used 450 events and
+    ran them 200 times (90,000 executions). Using
+    one thread in Go we got a mean execution time
+    of $22.40 \pm 1.55\,\mu\text{s}$ per event,
+    which is 44,649 events/s. From the mean time
+    of each pass we got a P50 of $22.51\,\mu\text{s}$,
+    P95 of $24.86\,\mu\text{s}$ and P99 of
+    $26.62\,\mu\text{s}$.
+
+    For XGBoost \texttt{approx\_contribs} we have
+    two cases when dealing with one event at a time.
+    If we create a new \texttt{DMatrix} for each
+    event, the execution time is $934.01\,\mu\text{s}$
+    and if we use a pre-allocated \texttt{DMatrix}
+    the time is $501.34\,\mu\text{s}$. So the Go
+    implementation is $41.7\times$ and $22.4\times$
+    faster in the two cases respectively.
+
+    With exact TreeSHAP we got
+    $1{,}818.84\,\mu\text{s}$ per streaming event
+    and with LIME we got $4{,}994.80\,\mu\text{s}$,
+    so our implementation was $81.2\times$ faster
+    than exact TreeSHAP and $223.0\times$ faster
+    than LIME.
+
+    But when we use XGBoost \texttt{approx\_contribs}
+    in batch mode with 20 threads, we get
+    $15.80\,\mu\text{s}$ per event, which is less
+    than the time we got in Go. So the advantage
+    of our Go implementation is when we deal with
+    one event at a time (streaming).
+
+    The $22.40\,\mu\text{s}$ does not include the
+    time needed to extract the features from the
+    log. We measured the feature extraction in
+    Python separately and got $411.73\,\mu\text{s}$.
+    When we add the two times we get
+    $434.13\,\mu\text{s}$ per event, but this is
+    the sum of two separate measurements and not
+    a measurement of the full live pipeline.
+    For the local replay of raw events see
+    Section~\ref{sec:additional_audit}.
+
+\begin{figure*}[!bp]
+\centering
+\resizebox{0.96\textwidth}{!}{%
+\begin{tikzpicture}
+\begin{axis}[
+    name=panelA,
+    xbar,
+    width=8.2cm,
+    height=4.4cm,
+    bar width=9pt,
+    bar shift=0pt,
+    xmode=log,
+    xmin=10, xmax=1000000,
+    ymin=-0.6, ymax=4.6,
+    y dir=reverse,
+    title={\textbf{(a) 1-Thread Streaming Latency ($\mu$s/event)}},
+    title style={font=\footnotesize, yshift=2pt},
+    ytick={0, 1, 2, 3, 4},
+    yticklabels={Go $\Delta$-XAI (Ours), XGB Approx (Prealloc), XGB Approx (Stream), Exact TreeSHAP (Stream), LIME ($N{=}500$)},
+    y tick label style={font=\footnotesize\bfseries},
+    x tick label style={font=\footnotesize},
+    xmajorgrids=true,
+    grid style={dashed, gray!35},
+    clip mode=individual,
+    nodes near coords,
+    nodes near coords align={horizontal},
+    point meta=explicit symbolic,
+    every node near coord/.append style={font=\scriptsize\bfseries, anchor=west, xshift=2pt, text=black},
+    axis lines*=left,
+]
+\addplot[fill=teal!75!black, draw=black] coordinates { (22.40,0) [22.4 $\mu$s (1$\times$)] };
+\addplot[fill=blue!45, draw=black]       coordinates { (501.34,1) [501.3 $\mu$s (22.4$\times$)] };
+\addplot[fill=blue!70, draw=black]       coordinates { (934.01,2) [934.0 $\mu$s (41.7$\times$)] };
+\addplot[fill=gray!75, draw=black]       coordinates { (1818.84,3) [1,818.8 $\mu$s (81.2$\times$)] };
+\addplot[fill=red!70!black, draw=black]  coordinates { (4994.80,4) [4,994.8 $\mu$s (223.0$\times$)] };
+\end{axis}
+
+\begin{axis}[
+    at={(panelA.east)}, anchor=west, xshift=1.6cm,
+    xbar,
+    width=7.4cm,
+    height=4.4cm,
+    bar width=9pt,
+    bar shift=0pt,
+    xmin=0, xmax=1.80,
+    ymin=-0.6, ymax=4.6,
+    y dir=reverse,
+    title={\textbf{(b) Cosine Similarity vs.\ Exact TreeSHAP}},
+    title style={font=\footnotesize, yshift=2pt},
+    ytick={0, 1, 2, 3, 4},
+    yticklabels={},
+    x tick label style={font=\footnotesize},
+    xmajorgrids=true,
+    grid style={dashed, gray!35},
+    clip mode=individual,
+    nodes near coords,
+    nodes near coords align={horizontal},
+    point meta=explicit symbolic,
+    every node near coord/.append style={font=\scriptsize\bfseries, anchor=west, xshift=2pt, text=black},
+    axis lines*=left,
+]
+\addplot[fill=teal!75!black, draw=black] coordinates { (0.9870,0) [0.9870 (10-seed)] };
+\addplot[fill=blue!45, draw=black]       coordinates { (0.9881,1) [0.9881 (Equiv.)] };
+\addplot[fill=blue!70, draw=black]       coordinates { (0.9881,2) [0.9881 (Equiv.)] };
+\addplot[fill=gray!75, draw=black]       coordinates { (1.0000,3) [1.0000 (Exact)] };
+\addplot[fill=red!70!black, draw=black]  coordinates { (0.3189,4) [0.3189] };
+\end{axis}
+\end{tikzpicture}%
+}
+\caption{Stage~2 head-to-head comparison on the 660-tree ($D=6$) Soft-KD ($T=1.0$) ensemble: (a) single-threaded compiled Go $\Delta$-XAI achieves $22.4\times$--$41.7\times$ speedup over XGBoost \texttt{approx\_contribs}, $81.2\times$ over streaming exact TreeSHAP, and $223.0\times$ over LIME, while (b) maintaining 0.9870 cosine similarity with exact TreeSHAP.}
+\label{fig:speed_comparison}
+\end{figure*}
+
+       \item \textit{Fidelity, Perturbation Stability, and Reference-Class Choice:}
+
+    We studied how close the contributions calculated
+    using $\Delta$-XAI are to the contributions from
+    exact TreeSHAP. We used 10 stratified sampling
+    seeds (4,500 evaluations) and got a mean Top-1
+    match of $90.53\% \pm 1.29\%$ ($95\%$ CI
+    $[89.73\%, 91.33\%]$). For Top-3 Jaccard we
+    got $0.9106 \pm 0.0082$, Spearman correlation
+    was $0.8608 \pm 0.0040$ and cosine similarity
+    was $0.9870 \pm 0.0004$.
+
+    We also compared the two methods using deletion
+    and insertion AUC. With $\Delta$-XAI we got
+    $0.0530$ and $0.8117$, and with exact TreeSHAP
+    we got $0.0527$ and $0.8130$ respectively.
+
+    Another thing we need to know is what happens
+    to the explanation if we change the values
+    of the features by a small amount. For this
+    experiment we used $\pm 5\%$ Gaussian
+    perturbations on the continuous features,
+    with 5 repeats on 450 events.
+
+    With $\Delta$-XAI we got a cosine stability
+    of $0.8661$ and a Top-1 stability of $91.24\%$.
+    With TreeSHAP we got $0.8712$ and $92.27\%$,
+    but with LIME ($N=250$) we got $0.4629$
+    and $69.60\%$.
+
+    Why do we use \texttt{BENIGN} as the reference
+    class instead of the class with the second
+    highest probability (runner-up class)?
+    We studied both cases~\cite{epalle2026confusion}.
+    When we used the runner-up class, the deletion
+    AUC increased from $0.0533$ to $0.1718$ and
+    the insertion AUC decreased from $0.8136$
+    to $0.6468$. The problem here is that
+    \texttt{SUSPICIOUS} and \texttt{MALICIOUS}
+    can have common indicators, so when we subtract
+    the contributions of these two classes some
+    of the contributions cancel each other.
+
+    We also studied the effect of the cover weights
+    that we use to calculate the node expectations
+    in Eq.~\eqref{eq:node_value}. Instead of using
+    the cover weights we gave the two children
+    the same weight ($0.5$). In this case the
+    Top-1 match with TreeSHAP decreased to $39.11\%$
+    and the cosine similarity to $0.4311$.
+
+    \item \textit{MITRE Technique Hint Coverage:}
+
+    From the 5,054 alerts in OTRF we have 2,478
+    alerts ($49.03\%$) with a reference TTP that
+    exists in our mapping in
+    Table~\ref{tab:mitre_hints}.
+
+    On these 2,478 alerts we got $63.03\%$
+    \texttt{Hit@1} and $63.52\%$ \texttt{Hit@3}
+    using $\Delta$-XAI. We compared the ranking
+    of the technique hints based on the contrastive
+    contributions with other ways of ranking them.
+    With activation frequency we got $1.37\%$,
+    with schema order we got $1.53\%$ and with
+    random ranking we got $32.09\%$. We got the
+    same \texttt{Hit@1} as the supervised precision
+    lookup ($63.03\%$), but without using external
+    lookup tables.
+
+    But what if we have more than one possible
+    technique in the event? We have 1,693 alerts
+    with at least 2 active TTPs. On these alerts
+    we got a \texttt{Hit@1} of $90.61\%$ with
+    $\Delta$-XAI and $45.31\%$ with random
+    ranking.
+
+    We also evaluated the technique hints using
+    only the original \texttt{scenario\_mitre\_id}
+    from OTRF without using the feature-derived
+    fallback. On the 2,658 alerts in this case
+    we got a \texttt{Hit@1} of $58.35\%$ compared
+    with $30.07\%$ using random ranking.
+
+    When we evaluated the results across the six
+    technique families, we got a family-level
+    Macro-F1 of $19.31\%$ due to the rare
+    sub-families. So what we give to the analyst
+    is a hint about the possible technique based
+    on the features of the event, and not a
+    classification of the attack technique itself.
+
+\end{enumerate}
+
+\subsection{Root-Order Bias Analysis: Synthetic AND/XOR and Real Ensemble}
+\label{sec:root_bias}
+
+One of the problems with Saabas attribution is
+that the contribution of the feature depends
+on its position in the tree.
+
+To study this problem we used two types of
+functions, a symmetric $k$-way AND function
+($f(x)=\prod_{j=1}^k x_j$) and a non-monotonic
+2-way XOR function ($f(x)=x_A \oplus x_B$).
+We used 4,000 samples from $\text{Bernoulli}(0.5)$.
+
+In the case of a single $k$-way AND tree, the
+ratio between the attribution of the feature
+near the leaf and the feature at the root is
+$2^{k-1}$. So for $k=2$ the ratio is $2\times$,
+for $k=3$ it is $4\times$ and for $k=5$ it is
+$16\times$.
+
+But what happens to this bias when we have an
+ensemble of trees instead of one tree?
+We trained GBDT ensembles using randomization
+($\text{subsample}=0.85$ and
+$\text{colsample\_bytree}=0.85$).
+
+For the AND function we got an asymmetry of
+$0.3131$ with one tree ($T=1$), but with 220
+trees ($T=220$) the asymmetry decreased to
+$0.0262$ and the cosine similarity was $0.9938$.
+This was not the same in the case of XOR,
+where the asymmetry was still $0.3933$ with
+220 trees compared with $0.0046$ using exact
+TreeSHAP (Table~\ref{tab:root_bias}).
+
+After studying this on synthetic trees we need
+to know how much this problem affects the
+explanation in our actual student model.
+We compared the contributions from $\Delta$-XAI
+with exact TreeSHAP on our 660-tree ensemble
+using OTRF events.
+
+The mean absolute difference
+$|\phi^{\Delta\text{-XAI}} - \phi^{\text{Exact}}|$
+was $0.0725$ and the maximum was $0.3867$.
+We also studied if the error in the attribution
+increases with the split depth of the feature.
+We did not find a significant positive correlation
+between the split depth and the attribution error
+(Spearman $\rho=-0.349$, $p=0.143$).
+
+From these experiments we cannot say that having
+more trees solves the root-order bias problem
+in all cases, as we can see from the XOR
+experiment. But for our ensemble of 660 trees,
+the effect of this bias on the explanation
+was limited in our evaluation.
+
+\begin{table}[!htbp]
+\centering
+\caption{Root-Order Bias: Single-Tree Ratio and Randomized GBDT Empirical Attenuation on Symmetric AND and XOR Interactions}
+\label{tab:root_bias}
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.12}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Ensemble Size ($T$)} & \textbf{AND Exact} & \textbf{AND $\Delta$-XAI (Cos.)} & \textbf{XOR Exact} & \textbf{XOR $\Delta$-XAI (Cos.)} \\
+\midrule
+$T = 1$ tree   & 0.0208 & 0.3131 (0.9479) & 0.0042 & 0.9662 (0.7163) \\
+$T = 10$ trees & 0.0320 & 0.1671 (0.9805) & 0.0091 & 0.9458 (0.7207) \\
+$T = 50$ trees & 0.0807 & 0.0942 (0.9848) & 0.0061 & 0.5033 (0.8895) \\
+$T = 220$ trees & 0.0853 & \textbf{0.0262 (0.9938)} & 0.0046 & 0.3933 (0.9287) \\
+\midrule
+\multicolumn{5}{l}{\textit{Single-tree AND leaf/root ratio: $2\times$ (2-way), $4\times$ (3-way), $16\times$ (5-way).}} \\
+\multicolumn{5}{l}{\textit{Real 660-tree OTRF model: mean $|\Delta| = 0.0725$, depth-err $\rho = -0.349$ ($p{=}0.143$).}} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Sensitivity and Time-Complexity Scaling Sweeps}
+
+We studied the execution time when we change the
+number of trees, the maximum depth of the trees
+and the number of perturbations in LIME.
+
+For the first case we changed the number of trees
+from 90 to 900 ($T_{\text{trees}} \in [90,900]$)
+and kept the depth fixed at $D=6$. For the second
+case we fixed the number of trees at 660 and
+changed the depth from 3 to 10. For LIME we changed
+$N_{\text{LIME}}$ from 50 to 1,000.
+We did these experiments on the $T=1.2$ sweep
+series using \texttt{go run}
+(Table~\ref{tab:sweeps_ab} and
+Fig.~\ref{fig:scaling_sweeps}).
+
+With 90 trees the execution time of $\Delta$-XAI
+in Go was $5.64\,\mu\text{s}$ and with 900 trees
+it was $48.62\,\mu\text{s}$. The execution time
+increases linearly with the number of trees
+($\approx 0.054\,\mu\text{s}$ per tree).
+
+We got a similar relation when changing the depth
+of the trees. At $D=3$ we got $15.41\,\mu\text{s}$
+and at $D=10$ we got $56.76\,\mu\text{s}$.
+At this depth exact TreeSHAP took
+$5{,}065.1\,\mu\text{s}$, so $\Delta$-XAI was
+$89.2\times$ faster. In these experiments the
+cosine similarity with exact TreeSHAP was
+always greater than $0.986$.
+
+For LIME we need to know if increasing the number
+of perturbations gives us a better agreement with
+TreeSHAP. With 50 perturbations the execution time
+was $3{,}358.7\,\mu\text{s}$ and the Top-1 agreement
+was $29.33\%$. When we increased the number of
+perturbations to 1,000, the execution time increased
+to $5{,}442.9\,\mu\text{s}$ but the Top-1 agreement
+only increased to $31.33\%$.
+
+\begin{figure*}[!bp]
+\centering
+\includegraphics[width=0.96\textwidth]{xai_scaling_sweeps.png}
+\caption{Time-complexity and fidelity scaling sweeps on the $T=1.2$ model series via the \texttt{go run} harness across tree count $T_{\text{trees}}$ ($D=6$), maximum tree depth $D$ ($T_{\text{trees}}=660$), and LIME perturbation sample budget $N_{\text{LIME}}$.}
+\label{fig:scaling_sweeps}
+\end{figure*}
+
+\begin{table}[!htbp]
+\centering
+\caption{Scaling Sweeps A ($T_{\text{trees}}$ at $D=6$) and B ($D$ at $T_{\text{trees}}=660$) on the $T=1.2$ Sweep Series via \texttt{go run} Harness (Pre-Compiled \texttt{go build} Binary on $T=1.0$ Runs in $22.40\,\mu$s; Table~\ref{tab:stage2_main})}
+\label{tab:sweeps_ab}
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.12}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{ccccccc}
+\toprule
+\textbf{Sweep} & \textbf{Param.} & \textbf{Go $\Delta$-XAI ($\mu$s)} & \textbf{TreeSHAP ($\mu$s)} & \textbf{Speedup} & \textbf{Top-1 (\%)} & \textbf{Cosine Sim.} \\
+\midrule
+\multirow{6}{*}{Sweep A ($T_{\text{trees}}$)}
+ & 90  & 5.64  & 778.7  & 138.1$\times$ & 99.11 & 0.9899 \\
+ & 180 & 8.73  & 1,245.6 & 142.6$\times$ & 99.33 & 0.9907 \\
+ & 330 & 16.28 & 1,443.6 & 88.7$\times$  & 99.11 & 0.9894 \\
+ & 480 & 24.96 & 1,857.9 & 74.4$\times$  & 99.11 & 0.9883 \\
+ & 660 & 35.14 & 2,263.3 & 64.4$\times$  & 98.44 & 0.9881 \\
+ & 900 & 48.62 & 3,282.8 & 67.5$\times$  & 98.22 & 0.9877 \\
+\midrule
+\multirow{5}{*}{Sweep B ($D$)}
+ & 3  & 15.41 & 1,373.4 & 89.1$\times$ & 98.22 & 0.9934 \\
+ & 4  & 21.63 & 1,399.1 & 64.7$\times$ & 97.11 & 0.9864 \\
+ & 6  & 35.14 & 2,263.3 & 64.4$\times$ & 98.44 & 0.9881 \\
+ & 8  & 51.47 & 4,181.6 & 81.2$\times$ & 98.44 & 0.9873 \\
+ & 10 & 56.76 & 5,065.1 & 89.2$\times$ & 97.78 & 0.9876 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Additional Evaluation of the Frozen Student}
+\label{sec:additional_audit}
+
+We studied the system again using the frozen
+exported student and the original Go feature
+extractor, and after this evaluation we fixed
+the problems in the feature extractor separately.
+
+\subsubsection{Direct Rubric vs.\ Student}
+
+One thing we need to know is why we use the student
+instead of using the deterministic rubric directly.
+
+We evaluated the rubric on all the 49,009 events
+from OTRF and compared its decisions with the
+decisions of the frozen student. We got an agreement
+of $96.54\%$, but when we compared the Macro-F1
+using the two available OTRF references, the rubric
+gave better results than the student in both cases
+(Table~\ref{tab:direct_rubric_audit}).
+
+So from these results we cannot say that the student
+is better than the rubric itself in terms of detection
+accuracy. The difference is that with the student
+we get continuous probability margins and we can
+calculate the contribution of each feature between
+the two classes using $\Delta$-XAI.
+
+We still need an independent evaluation to know
+how useful these outputs are for the SOC analyst
+in real-world detection.
+
+\begin{table}[!htbp]
+\centering
+\caption{Direct Rubric and Frozen Student on OTRF (Macro-F1, \%)}
+\label{tab:direct_rubric_audit}
+\begin{tabular}{lrr}
+\toprule
+Reference & Direct rubric & Student \\
+\midrule
+Repaired severity & 100.00 & 89.26 \\
+Forensic proxy & 54.74 & 49.09 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsubsection{Python and Go Feature Extraction Parity}
+
+We use Python for the training and Go for the
+inference, but what we need to check is if we
+get the same 21 features from the same event
+in both implementations.
+
+We took a random sample of 2,500 events from OTRF
+using seed 42 and removed the precomputed features
+from these events. After extracting the features
+again in Python and Go, we found a difference in
+at least one feature in 314 events ($12.56\%$),
+using a relative tolerance of $10^{-6}$ and an
+absolute tolerance of $10^{-7}$.
+
+Because of these differences the predicted class
+changed in 48 events ($1.92\%$). The problem was
+in 5 of the 21 features:
+
+\begin{itemize}
+    \item \texttt{persistence\_reg\_hit} (258 events).
+    \item \texttt{suspicious\_token\_hits} (31 events).
+    \item \texttt{cmdline\_has\_base64\_pattern} (19 events).
+    \item \texttt{target\_is\_lsass} (11 events).
+    \item \texttt{suspicious\_path\_hit} (5 events).
+\end{itemize}
+
+For the other 16 features we found no difference.
+
+After this experiment we fixed a standalone copy
+of the Go extractor to follow the same extraction
+logic that we used in Python for the training.
+The changes were in how we combine the text from
+the command line, script block and registry value,
+the weights of the tokens, path and persistence
+checks, trusted processes and LSASS indicators.
+
+We studied the corrected extractor on all the
+49,009 normalized OTRF events using the same
+tolerance. We got zero events with feature
+differences outside the tolerance and no change
+in the predicted classes.
+
+But here we are comparing the extraction from
+the normalized fields in OTRF. We did not validate
+the parsing of raw XML events in this experiment,
+and the results are for the corrected copy of the
+extractor and not the original deployed one.
+
+\subsubsection{Native Tree Traversal and Local Raw-Event Replay}
+
+Another comparison we did was between C++ and Go.
+We used the same 2,500 feature vectors and the
+same exported trees, and for the measurement we
+only traverse the trees and sum the leaf scores.
+We took the median of 9 passes after the warm-up.
+
+With C++ (\texttt{g++ 13.2.0 -O2}) we got
+$8.33\,\mu\text{s}$ and with Go 1.26.5 we got
+$15.69\,\mu\text{s}$. The maximum difference
+between the scores was zero. So the reason for
+using Go in our system is the simplicity of the
+deployment and not that Go is faster than C++.
+
+For the local replay we used 25 raw XML files
+from Splunk and replayed them 4 times using a
+local pipe. From the 289 framed events we had
+273 accepted events ($94.46\%$).
+
+The input throughput was between 4,224 and
+5,352 events/s and we got a P95 round-trip time
+between 456 and 506\,$\mu\text{s}$ per event.
+For this measurement the model was already
+loaded and we did not include the time of
+file I/O or XML framing.
+
+\subsubsection{Sensitivity to Feature Loss and Scenario Shift}
+
+What happens to the performance of the model if
+we lose some of the features after the extraction?
+We studied this without training the model again.
+For each feature we independently set its value
+to zero with a probability $p$, and we used
+3 values for $p$ ($0.05$, $0.10$ and $0.20$)
+with 3 seeds.
+
+The Macro-F1 before losing any features was
+$89.26\%$, and as we increased the probability
+of feature loss it gradually decreased to
+$80.66\%$ (Table~\ref{tab:feature_loss_audit}).
+
+Another problem is that the distribution of the
+attack scenarios can be different from the one
+we have in OTRF. To study this we changed the
+weights of the 115 OTRF scenarios using
+$w_g \in [1/b,b]$, where
+$b \in \{1,1.5,2\}$, and calculated the
+worst-case accuracy using linear reweighting.
+
+For the repaired reference the accuracy decreased
+from $96.54\%$ to $94.78\%$, but for the forensic
+proxy it decreased from $69.24\%$ to $58.66\%$.
+
+\begin{table}[!htbp]
+\centering
+\caption{Sensitivity to Random Feature Zeroing on OTRF}
+\label{tab:feature_loss_audit}
+\begin{tabular}{lrrr}
+\toprule
+Probability & Clean F1 (\%) & Proxy F1 (\%) & Changed labels \\
+\midrule
+0 & 89.26 & 49.09 & 0 \\
+0.05 & 87.27 & 47.94 & 342--393 \\
+0.10 & 85.10 & 46.77 & 704--745 \\
+0.20 & 80.66 & 44.41 & 1357--1414 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsubsection{Third-Source Corpus Leakage Audit and Input Coverage}
+
+We studied two other public sources of Windows events.
+But before evaluating the accuracy of the model on
+another dataset, we need to check if there is an
+overlap with the data that we already used and if
+the new dataset contains the fields that we need
+to extract our features.
+
+\begin{enumerate}
+
+    \item \textit{Windows-APT 2025 (v4) Leakage Audit~\cite{winapt2025,winaptarticle2026}:}
+
+    We wanted to use the public Mendeley dataset
+    \texttt{Windows-APT 2025 (v4)} as a third corpus.
+    The dataset contains 102,011 raw rows, and after
+    normalization we got 51,882 rows. From these
+    rows we have 22,230 observable events across
+    31 capture groups.
+
+    Before scoring the model on this dataset we
+    checked for data leakage. There was no overlap
+    in the host names, event IDs or scenario
+    basenames, but this does not mean that the
+    behaviour of the events is different.
+
+    When we compared the templates with Splunk,
+    we found 33 common semantic templates
+    (1,518 rows), and with OTRF we found 25
+    common canonical templates (2,482 rows).
+    In total we had 3,299 colliding rows across
+    22 of the 31 capture groups. Only 82 observable
+    rows across 9 groups remained in the
+    zero-collision groups. We also found that
+    2,263 rows originated from Atomic Red Team.
+
+    Another problem with this dataset was in the
+    features themselves. We have 12 features that
+    were always zero, including all the features
+    related to PowerShell script blocks and DNS
+    queries.
+
+    Because of the overlap and the missing feature
+    coverage, we did not use this dataset to report
+    the detection accuracy on a third corpus.
+
+    \item \textit{Public EVTX Fixture Coverage:}
+
+    For the second source we used public EVTX
+    files from \texttt{omerbenamram/\allowbreak{}evtx}.
+    We defined the selection before the test by
+    taking the first 12 files after sorting, with
+    a file size less than 5\,MiB.
+
+    From the 8 files that we could read, we got
+    2,716 records but none of these records was
+    accepted as an observable event.
+
+    We studied another case where we selected
+    files based on Security and Sysmon filenames.
+    From 9 readable files we got 2,075 records,
+    and from these records 400 events were
+    accepted ($19.28\%$). The model classified
+    334 events as benign and 66 as malicious.
+
+    But we do not have independent severity labels
+    for these events, so what we are measuring here
+    is how many events the system can accept and
+    not how many events it can classify correctly.
+
+\end{enumerate}
+
+
+\subsubsection{Ranking, Operator Evidence, and Author Review}
+
+Even if the student does not give better results
+than the rubric in terms of Macro-F1, we need to
+know if there is a difference in how the two methods
+rank the alerts.
+
+For the ranking we sum the probabilities of the
+suspicious and malicious classes
+($P(\text{SUSPICIOUS})+P(\text{MALICIOUS})$).
+For the rubric we used a temperature of 1.
+
+From the 49,009 OTRF events we have 18,198 positive
+events based on the forensic alert proxy. We got
+an AP of 0.6162 with the student and 0.5905 with
+the rubric. But for AUROC we got 0.6539 with the
+student and 0.6735 with the rubric.
+
+We used paired bootstrapping on the 115 scenario
+files with 500 replicates. The 95\% percentile
+interval for the difference in AP between the
+student and the rubric was [0.0166, 0.0346].
+
+We also studied the ranking based on the attacker
+PIDs. From the scenarios where we have recorded
+attacker PIDs, we got 1,824 process creation events,
+105 of them had a PID or parent PID that matched
+the recorded attacker PIDs.
+
+For the student we got an AP of 0.4252 and an
+AUROC of 0.8427, and for the rubric we got 0.3524
+and 0.8030 respectively. When we used bootstrapping
+on the 32 files, the interval for the difference
+in AP was [$-0.0185$, 0.1566].
+
+Since this interval contains zero, we cannot say
+that the student gives better AP than the rubric
+on this subset with confidence. Also, the event
+being related to an attacker PID does not mean
+that the event itself is malicious.
+
+For these comparisons the rubric uses the repaired
+label to determine its stratum, and the evaluation
+is still retrospective.
+
+Another way we studied the predictions was using
+the actual commands from the OTRF operator
+transcripts. We searched for the full normalized
+commands in the telemetry linked to the transcripts
+without using the predictions of the model for
+the selection.
+
+We had 12 distinct pairs of transcripts and
+commands, and we found 8 matching event rows
+from 6 source YAML files. Both the student and
+the rubric classified all 8 events as malicious.
+
+But these are selected positive cases, so we
+cannot use them to calculate the sensitivity
+or specificity of the system.
+
+For the author-led review we studied 120 events
+from 53 scenarios. From these events we had 83
+benign, 12 suspicious and 3 malicious events,
+and for the other 22 events there was not enough
+evidence to give them a severity label.
+
+We evaluated both methods on the 98 events that
+we could label ($81.7\%$ coverage). Both methods
+gave the same accuracy ($83.67\%$) and the same
+Macro-F1 ($53.54\%$). For the suspicious class
+we got an F1 of $20.0\%$ and for the malicious
+class we got $46.15\%$. For the binary alert
+ranking we got an AP of 0.8842 with the student
+and 0.8571 with the rubric.
+
+The problem with this review is that we only
+have 3 malicious events and the labeling was
+done by one author. So we consider this a pilot
+evaluation and not an independent ground truth.
+
+The summary of the review is linked to the
+SHA-256 hash of the frozen model, but the original
+ratings for each event and independent
+adjudications are not included in the artifact.
+We did not measure the agreement between analysts
+or the time needed by the analyst to make a
+decision.
+
+
+\section{Limitations, Threats to Validity, and Future Work}
+
+There are some limitations in the training,
+evaluation and explainability of our system
+that we need to consider when looking at the
+results.
+
+\begin{enumerate}
+
+    \item \textit{Retrospective Evaluation and Label-Feature Circularity:}
+
+    We used OTRF for temperature selection.
+    Also, 5 of the 13 provenance rules that
+    we use for labeling the events in OTRF
+    have indicators that are also used as
+    input features in our model.
+
+    When we removed these 5 features, the
+    Macro-F1 for the 3 classes decreased from
+    $89.17\%$ to $73.63\%$. We also got a
+    ROC-AUC of $0.5256$ when we evaluated the
+    stateless model on the attacker lineage
+    propagated up to two hops.
+
+    \item \textit{Rubric vs.\ Student and Unisolated LLM Effect:}
+
+    When we used the deterministic rubric
+    directly on OTRF, we got better results
+    than the frozen student on both
+    rule-derived references.
+
+    Another thing we cannot determine from
+    our experiments is how much of the
+    improvement in the rubric was from the
+    reasoning of the LLM, because we did not
+    compare our rubric with another human
+    rubric designed independently without
+    using the LLM rationales.
+
+    \item \textit{Python/Go Feature Parity and Benchmark Scope:}
+
+    When we compared the features extracted
+    in Python and Go on 2,500 events, the
+    differences in the feature values led to
+    a change in the predicted class of
+    $1.92\%$ of the events.
+
+    After fixing the extractor we found no
+    feature differences outside the tolerance
+    on the 49,009 normalized OTRF events.
+    We include the corrected extractor as a
+    standalone command, but we still need to
+    evaluate it on raw telemetry collected
+    independently.
+
+    Also, the percentiles that we calculated
+    from the pass means do not represent the
+    tail latency of individual events. In
+    the local XML replay we did not include
+    SIEM transport or queuing, and in the
+    feature loss experiment we removed
+    features randomly, which is different
+    from an attacker trying to evade the
+    model based on its behaviour.
+
+    \item \textit{Root-Order Bias and Short PowerShell Scripts:}
+
+    Since we use Saabas attribution in
+    $\Delta$-XAI, we still have the problem
+    of the feature split order in the tree.
+    This can be seen in the XOR experiment
+    where we still had $39.33\%$ asymmetry
+    with 220 trees.
+
+    Another problem is how we represent the
+    behaviour of short PowerShell Event
+    ID~4104 script blocks. Using the 21
+    features, the model has a problem
+    differentiating between the short benign
+    and suspicious scripts, and the mean F1
+    of the \texttt{SUSPICIOUS} class was
+    $73.30\%$.
+
+    \item \textit{Artifact Reproducibility and Attribution Scope:}
+
+    For the historical experiments we have
+    the summaries of the results across
+    different seeds, but the original logs
+    for each seed and some of the raw inputs
+    used in the audits are not included.
+    So the results of new runs need to be
+    reported separately from the results
+    of the archived models.
+
+    We evaluated the exported model using
+    finite normalized feature values.
+    We still need to test how the exported
+    model handles the native missing-value
+    routing in XGBoost and its compatibility
+    with other XGBoost model exports.
+
+    Also, what we do in $\Delta$-XAI is
+    subtract the Saabas contributions of
+    the two classes feature by feature.
+    We are not introducing a new method
+    for estimating Shapley values.
+
+    Our main contributions in this part
+    are in the implementation of the
+    contrastive explanation and its
+    evaluation for endpoint triage.
+
+    \item \textit{External and Operational Validation (Future Work):}
+
+    We got a \texttt{Hit@1} between
+    $58.35\%$ and $63.03\%$ for the MITRE
+    technique hints, but we still need to
+    evaluate these hints and the severity
+    predictions on a third corpus without
+    data leakage and with independent labels
+    from multiple analysts.
+
+    Another thing we need to study is how
+    the explanations affect the decision
+    making of the SOC analyst. Does the
+    analyst take less time to triage the
+    event using the contrastive explanation?
+    And does it help the analyst make a
+    more accurate decision?
+
+    For the future work we need blinded
+    labeling and adjudication by multiple
+    analysts and a controlled evaluation
+    of the system in a live SOC environment.
+
+\end{enumerate}
+
+
+\section{Conclusion}
+
+In our work we have two main problems in Windows
+endpoint triage. The first problem is how we train
+a smaller and faster ML model based on the
+behaviour of the event, and the second problem
+is how we explain the decision of the model.
+
+For the first problem we used an LLM to inform
+a deterministic rubric that outputs soft targets,
+and we distill the knowledge to XGBoost. For the
+second problem we used Saabas attribution to
+calculate the contribution of each feature in
+the two classes and subtract its contribution
+in the reference class from the one in the
+predicted class ($\Delta$-XAI).
+
+We studied the model 5 times with different
+training seeds and got a mean Macro-F1 of
+$89.17\%$ on the rule-derived OTRF severity
+reference with Soft-KD (0.64 points higher
+than Hard-KD).
+
+But the improvement was not only in Macro-F1.
+With Soft-KD we got a Macro PR-AUC of $0.9480$
+compared with $0.9258$ using Hard-KD, and the
+Brier score decreased from $0.0608$ to $0.0531$.
+We also got better alert recall at low FPR.
+
+We used Go to implement the inference and
+contrastive explanation without external
+dependencies. For each normalized event
+we got an execution time of
+$22.40\,\mu\text{s}$ with contrastive completeness.
+We also use the active features with positive
+contributions to give hints about the possible
+MITRE ATT\&CK techniques.
+
+When we compared the execution time with
+XGBoost \texttt{approx\_contribs} and exact
+TreeSHAP in streaming mode, we got speedups
+from $22.4\times$ to $81.2\times$. The cosine
+similarity between our contributions and the
+contributions from exact TreeSHAP was $0.9870$.
+
+We also studied the frozen student and found
+some limitations. Using the rubric directly
+gave better results than the student on both
+rule-derived OTRF references.
+
+When we compared the feature extraction in
+Python and Go, we found differences in some
+of the features. After fixing the Go extractor
+we got parity on the normalized OTRF events.
+We wanted to use \texttt{Windows-APT 2025 (v4)}
+as a third corpus, but we found an overlap
+in the templates, so we did not use it to
+evaluate the accuracy of the model.
+
+The results from the retrospective alert
+ranking and the review done by one author
+are not enough to determine the effectiveness
+of the system in real-world detection. We
+still need independent event labels from
+multiple analysts and evaluation of the
+system by SOC analysts.
+
+
+\section*{Acknowledgment}
+
+We thank the maintainers of Splunk Attack Data
+and the Open Threat Research Forge Security-Datasets
+project for making the endpoint telemetry datasets
+publicly available.
+
+{\footnotesize\sloppy
+\begin{thebibliography}{00}
+\setlength{\itemsep}{0.5pt}
+\setlength{\parskip}{0pt}
+\bibitem{b1} F. Roth and T. Patzke, ``Sigma: Generic signature format for SIEM systems,'' 2017. [Online]. Available: \url{https://github.com/SigmaHQ/sigma}
+\bibitem{b2} B. Strom, A. Applebaum, D. Miller, K. Nickels, A. Pennington, and C. Thomas, ``MITRE ATT\&CK: Design and philosophy,'' The MITRE Corporation, 2020. [Online]. Available: \url{https://www.mitre.org/news-insights/publication/mitre-attck-design-and-philosophy}.
+\bibitem{lolbas} LOLBAS Project, ``Living Off The Land Binaries, Scripts and Libraries.'' [Online]. Available: \url{https://github.com/LOLBAS-Project/LOLBAS}
+\bibitem{ye2025logicl} J. Ye, Z. Wang, C. Su, J. Yang, J. Ding, C. Liu, and G. Chu, ``LogICL: Distilling LLM reasoning to bridge the semantic gap in cross-domain log anomaly detection,'' \textit{arXiv preprint arXiv:2512.09627v1}, 2025. [Online]. Available: \url{https://arxiv.org/abs/2512.09627v1}
+\bibitem{b4} T. Chen and C. Guestrin, ``XGBoost: A scalable tree boosting system,'' in \textit{Proc. 22nd ACM SIGKDD Int. Conf. Knowledge Discovery and Data Mining}, San Francisco, CA, USA, 2016, pp. 785--794, doi: 10.1145/2939672.2939785.
+\bibitem{b13} T. Miller, ``Explanation in artificial intelligence: Insights from the social sciences,'' \textit{Artificial Intelligence}, vol. 267, pp. 1--38, Feb. 2019, doi: 10.1016/j.artint.2018.07.007.
+\bibitem{b5} The MITRE Corporation, ``MITRE ATT\&CK Enterprise Matrix v15,'' 2024. [Online]. Available: \url{https://attack.mitre.org/versions/v15/}
+\bibitem{b6} M. T. Ribeiro, S. Singh, and C. Guestrin, ``Why should I trust you?: Explaining the predictions of any classifier,'' in \textit{Proc. 22nd ACM SIGKDD Int. Conf. Knowledge Discovery and Data Mining}, San Francisco, CA, USA, 2016, pp. 1135--1144, doi: 10.1145/2939672.2939778.
+\bibitem{gaspar2024xai} D. Gaspar, P. Silva, and C. Silva, ``Explainable AI for intrusion detection systems: LIME and SHAP applicability on multi-layer perceptron,'' \textit{IEEE Access}, vol. 12, pp. 30164--30175, 2024, doi: 10.1109/ACCESS.2024.3368377.
+\bibitem{visani2022lime} G. Visani, E. Bagli, F. Chesani, A. Poluzzi, and D. Capuzzo, ``Statistical stability indices for LIME: Obtaining reliable explanations for machine learning models,'' \textit{J. Oper. Res. Soc.}, vol. 73, no. 1, pp. 91--101, 2022, doi: 10.1080/01605682.2020.1865846.
+\bibitem{shap2017} S. M. Lundberg and S.-I. Lee, ``A unified approach to interpreting model predictions,'' in \textit{Advances in Neural Information Processing Systems}, vol. 30, 2017.
+\bibitem{b7} S. M. Lundberg, G. Erion, H. Chen, A. DeGrave, J. M. Prutkin, B. Nair, R. Katz, J. Himmelfarb, N. Bansal, and S.-I. Lee, ``From local explanations to global understanding with explainable AI for trees,'' \textit{Nature Machine Intelligence}, vol. 2, no. 1, pp. 56--67, Jan. 2020, doi: 10.1038/s42256-019-0138-9.
+\bibitem{b8} L. S. Shapley, ``A value for n-person games,'' in \textit{Contributions to the Theory of Games}, vol. II, H. W. Kuhn and A. W. Tucker, Eds. Princeton, NJ, USA: Princeton Univ. Press, 1953, pp. 307--317.
+\bibitem{b10} A. Saabas, ``Interpreting random forests,'' 2014. [Online]. Available: \url{http://blog.datadive.net/interpreting-random-forests/}
+\bibitem{xgbapi} XGBoost Developers, ``Python API reference: Booster.predict.'' [Online]. Available: \url{https://xgboost.readthedocs.io/en/stable/python/python_api.html#xgboost.Booster.predict}
+\bibitem{b9} G. Hinton, O. Vinyals, and J. Dean, ``Distilling the knowledge in a neural network,'' in \textit{Proc. NIPS Deep Learning and Representation Learning Workshop}, Montreal, QC, Canada, 2015, pp. 1--9.
+\bibitem{b11} Splunk Threat Research Team, ``Splunk attack data: Curated datasets from attack simulations,'' 2023. [Online]. Available: \url{https://github.com/splunk/attack_data}
+\bibitem{b12} R. Rodriguez and J. Rodriguez, ``Security datasets: Open Threat Research Forge (OTRF) Mordor project,'' 2022. [Online]. Available: \url{https://github.com/OTRF/Security-Datasets}
+\bibitem{smiliotopoulos2023sysmon} C. Smiliotopoulos, G. Kambourakis, and K. Barbatsalou, ``On the detection of lateral movement through supervised machine learning and an open-source tool to create turnkey datasets from Sysmon logs,'' \textit{Int. J. Inf. Secur.}, vol. 22, no. 6, pp. 1893--1919, 2023, doi: 10.1007/s10207-023-00725-8.
+\bibitem{ding2023lolwtc} K. Ding, S. Zhang, F. Yu, and G. Liu, ``LOLWTC: A deep learning approach for detecting living off the land attacks,'' in \textit{Proc. IEEE 9th Int. Conf. Cloud Computing and Intelligent Systems (CCIS)}, 2023, pp. 176--181, doi: 10.1109/CCIS59572.2023.10262997.
+\bibitem{nguyen2024distillog} H.-T. Nguyen, L.-V. Nguyen, V.-H. Le, H. Zhang, and M.-T. Le, ``Efficient log-based anomaly detection with knowledge distillation,'' in \textit{Proc. IEEE Int. Conf. Web Services (ICWS)}, 2024, pp. 578--589, doi: 10.1109/ICWS62655.2024.00078.
+\bibitem{pocketfm2026} A. Tanna, N. Bouarour, M. Bouadi, V. K. Sankarapu, and P. Seth, ``Pocket foundation models: Distilling TFMs into CPU-ready gradient-boosted trees,'' \textit{arXiv preprint arXiv:2605.18654}, May 2026.
+\bibitem{umair2025kd} M. Umair \textit{et al.}, ``Knowledge distillation for lightweight and explainable intrusion detection in resource-constrained consumer devices,'' \textit{IEEE Trans. Consumer Electronics}, vol. 71, no. 4, pp. 12157--12165, 2025, doi: 10.1109/TCE.2025.3601183.
+\bibitem{distillguard2025} N. Al-Nomasy, A. Alamri, A. Aljuhani, and P. Kumar, ``Transformer-based knowledge distillation for explainable intrusion detection system,'' \textit{Computers \& Security}, vol. 154, Art. no. 104417, 2025, doi: 10.1016/j.cose.2025.104417.
+\bibitem{hatwell2021gbthips} J. Hatwell, M. M. Gaber, and R. M. A. Azad, ``gbt-HIPS: Explaining the classifications of gradient boosted tree ensembles,'' \textit{Applied Sciences}, vol. 11, no. 6, p. 2511, 2021, doi: 10.3390/app11062511.
+\bibitem{wang2022whynot} Y. Wang and X. Wang, ``Why not other classes? Towards class-contrastive back-propagation explanations,'' in \textit{Adv. Neural Information Processing Systems (NeurIPS)}, 2022.
+\bibitem{romero2026classdiff} R. Romero, H. Ordo\~nez, and C. Cobos, ``Explainability approaches for class differentiation in classification models: A systematic review,'' \textit{AI}, vol. 7, no. 6, p. 203, Jun. 2026, doi: 10.3390/ai7060203.
+\bibitem{epalle2026confusion} T. E. Epalle and R. Dara, ``Confusion-aware explainable alert triage for network intrusion detection,'' \textit{Applied Sciences}, vol. 16, no. 21, p. 10746, Oct. 2026, doi: 10.3390/app162110746.
+\bibitem{mitre2026v20} The MITRE Corporation, ``MITRE ATT\&CK Enterprise Matrix v20.1,'' Nov. 2026. [Online]. Available: \url{https://attack.mitre.org/versions/v20/}
+\bibitem{winapt2025} M. Mozaffari, A. Yazdinejad, and A. Dehghantanha, ``Windows-APT 2025: A Dataset for APT-Inspired Attack Scenarios on Windows Systems,'' Mendeley Data, v4, 2026, doi: 10.17632/b8fmtzvpy8.4. [Online]. Available: \url{https://data.mendeley.com/datasets/b8fmtzvpy8/4}
+\bibitem{winaptarticle2026} M. Mozaffari, A. Yazdinejad, and A. Dehghantanha, ``Windows-APT 2025: A dataset for APT-inspired attack scenarios on Windows systems,'' \textit{Data in Brief}, vol. 65, Art. no. 112569, 2026, doi: 10.1016/j.dib.2026.112569.
+\end{thebibliography}
+}
+
+\end{document}

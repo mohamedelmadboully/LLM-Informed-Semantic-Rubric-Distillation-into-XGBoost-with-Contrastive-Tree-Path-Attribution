@@ -1,0 +1,2 @@
+Reported historical workstation: Windows amd64, Intel i7-13650HX, Python 3.12.10, XGBoost 3.4.1, Go 1.26.5. These are historical reported versions, not this environment.
+Original requirements file: numpy==2.5.5; pandas; pyarrow; scikit-learn==1.9.1; scipy; xgboost==3.4.1.

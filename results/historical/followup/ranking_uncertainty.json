@@ -1,0 +1,18 @@
+{
+  "proxy": {
+    "files": 115,
+    "usable_replicates": 500,
+    "paired_AP_delta_percentile95": [
+      0.016629368615263335,
+      0.03457946577991158
+    ]
+  },
+  "pid": {
+    "files": 32,
+    "usable_replicates": 500,
+    "paired_AP_delta_percentile95": [
+      -0.018494390757945362,
+      0.1566353392493487
+    ]
+  }
+}

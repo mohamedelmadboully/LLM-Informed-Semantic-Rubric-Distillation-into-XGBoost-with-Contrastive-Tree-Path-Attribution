@@ -1,0 +1,99 @@
+{
+  "experiment_design": "Zero-Leakage Cross-Dataset Evaluation (Splunk Train -> OTRF Mordor Held-Out Test)",
+  "observable_train_rows": 28188,
+  "observable_test_rows": 49009,
+  "temperature_kd": 1.2,
+  "exp1_baseline_xgboost_no_llm": {
+    "name": "1. Baseline XGBoost (Raw Sigma Rules, No LLM)",
+    "accuracy": 0.8761,
+    "macro_f1": 0.3341,
+    "macro_precision": 0.3606,
+    "macro_recall": 0.3417,
+    "roc_auc": 0.8194,
+    "pr_auc": 0.5637,
+    "ece": 0.0991,
+    "brier": 0.2071,
+    "train_sec": 0.549,
+    "infer_us_per_event": 0.66,
+    "cm": [
+      [
+        42834,
+        271,
+        483
+      ],
+      [
+        3073,
+        16,
+        60
+      ],
+      [
+        2187,
+        0,
+        85
+      ]
+    ],
+    "confusion_matrix_png": "results\\confusion_matrix_exp1_baseline_xgb.png"
+  },
+  "exp2a_llm_teacher_hard_xgboost": {
+    "name": "2a. LLM-Teacher -> Student XGBoost (Hard Labels)",
+    "accuracy": 0.9621,
+    "macro_f1": 0.8829,
+    "macro_precision": 0.898,
+    "macro_recall": 0.8694,
+    "roc_auc": 0.9811,
+    "pr_auc": 0.9194,
+    "ece": 0.0241,
+    "brier": 0.0625,
+    "train_sec": 0.481,
+    "infer_us_per_event": 0.63,
+    "cm": [
+      [
+        42874,
+        681,
+        33
+      ],
+      [
+        1004,
+        2107,
+        38
+      ],
+      [
+        81,
+        20,
+        2171
+      ]
+    ],
+    "confusion_matrix_png": "results\\confusion_matrix_exp2a_llm_hard_xgb.png"
+  },
+  "exp2b_llm_teacher_soft_kd_xgboost": {
+    "name": "2b. LLM-Teacher -> Student XGBoost (Soft KD, T=1.2)",
+    "accuracy": 0.9646,
+    "macro_f1": 0.8921,
+    "macro_precision": 0.9053,
+    "macro_recall": 0.88,
+    "roc_auc": 0.9917,
+    "pr_auc": 0.9476,
+    "ece": 0.0554,
+    "brier": 0.0528,
+    "train_sec": 1.114,
+    "infer_us_per_event": 0.81,
+    "cm": [
+      [
+        42900,
+        652,
+        36
+      ],
+      [
+        927,
+        2194,
+        28
+      ],
+      [
+        80,
+        13,
+        2179
+      ]
+    ],
+    "confusion_matrix_png": "results\\confusion_matrix_exp2b_llm_soft_kd_xgb.png"
+  }
+}

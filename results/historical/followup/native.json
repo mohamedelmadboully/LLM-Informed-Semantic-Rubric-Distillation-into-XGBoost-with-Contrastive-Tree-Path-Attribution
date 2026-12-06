@@ -1,0 +1,33 @@
+{
+  "n": 2500,
+  "go_pass_mean_us": [
+    16.07292,
+    17.37124,
+    16.2666,
+    17.04496,
+    16.66208,
+    15.659279999999999,
+    14.86268,
+    14.99068,
+    14.913839999999999,
+    15.69328
+  ],
+  "cpp_pass_mean_us": [
+    8.68024,
+    8.529919999999999,
+    8.45872,
+    8.50704,
+    8.295119999999999,
+    8.327,
+    8.305719999999999,
+    8.41676,
+    8.29004,
+    8.182039999999999
+  ],
+  "max_margin_difference": 0.0,
+  "python_go_max_margin_difference": 0.0,
+  "cpp_version": "g++ (MinGW-W64 x86_64-ucrt-posix-seh, built by Brecht Sanders, r8) 13.2.0",
+  "go_version": "go version go1.26.5 windows/amd64",
+  "host": "Windows-11-10.0.26300-SP0",
+  "processor": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel"
+}

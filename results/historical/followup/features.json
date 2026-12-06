@@ -1,0 +1,29 @@
+{
+  "n": 2500,
+  "rows_different": 314,
+  "changed_predictions": 48,
+  "per_feature": {
+    "is_lolbin": 0,
+    "is_parent_lolbin": 0,
+    "office_spawns_lolbin": 0,
+    "cmdline_len": 0,
+    "cmdline_entropy": 0,
+    "cmdline_arg_count": 0,
+    "cmdline_has_base64_pattern": 19,
+    "suspicious_token_hits": 31,
+    "suspicious_path_hit": 5,
+    "script_block_len": 0,
+    "script_block_entropy": 0,
+    "persistence_reg_hit": 258,
+    "reg_key_len": 0,
+    "target_is_exe_or_dll": 0,
+    "target_is_lsass": 11,
+    "remote_port": 0,
+    "is_remote_private_ip": 0,
+    "is_uncommon_port": 0,
+    "dns_query_len": 0,
+    "dns_entropy": 0,
+    "dns_subdomain_count": 0
+  },
+  "seed": 42
+}

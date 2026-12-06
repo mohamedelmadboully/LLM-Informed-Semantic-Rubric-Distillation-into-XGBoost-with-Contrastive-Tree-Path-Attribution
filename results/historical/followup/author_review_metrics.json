@@ -1,0 +1,132 @@
+{
+  "reference": "single author-led retrospective annotation",
+  "model_sha256": "94aff9095f2ff5a2dbb8908672cbd6166d95177113d7378bec03fd60150267be",
+  "n_reviewed": 120,
+  "n_scored": 98,
+  "coverage": 0.8166666666666667,
+  "class_counts": {
+    "BENIGN": 83,
+    "INSUFFICIENT_EVIDENCE": 22,
+    "SUSPICIOUS": 12,
+    "MALICIOUS": 3
+  },
+  "scenario_count": 53,
+  "methods": {
+    "student": {
+      "accuracy": 0.8367346938775511,
+      "macro_f1": 0.5354412458706937,
+      "confusion_matrix": [
+        [
+          77,
+          6,
+          0
+        ],
+        [
+          3,
+          2,
+          7
+        ],
+        [
+          0,
+          0,
+          3
+        ]
+      ],
+      "classification_report": {
+        "BENIGN": {
+          "precision": 0.9625,
+          "recall": 0.927710843373494,
+          "f1-score": 0.9447852760736196,
+          "support": 83.0
+        },
+        "SUSPICIOUS": {
+          "precision": 0.25,
+          "recall": 0.16666666666666666,
+          "f1-score": 0.2,
+          "support": 12.0
+        },
+        "MALICIOUS": {
+          "precision": 0.3,
+          "recall": 1.0,
+          "f1-score": 0.46153846153846156,
+          "support": 3.0
+        },
+        "accuracy": 0.8367346938775511,
+        "macro avg": {
+          "precision": 0.5041666666666667,
+          "recall": 0.6981258366800537,
+          "f1-score": 0.5354412458706937,
+          "support": 98.0
+        },
+        "weighted avg": {
+          "precision": 0.8549744897959185,
+          "recall": 0.8367346938775511,
+          "f1-score": 0.8387938091706716,
+          "support": 98.0
+        }
+      },
+      "binary_alert_ap": 0.8841601027875537
+    },
+    "rubric": {
+      "accuracy": 0.8367346938775511,
+      "macro_f1": 0.5354412458706937,
+      "confusion_matrix": [
+        [
+          77,
+          6,
+          0
+        ],
+        [
+          3,
+          2,
+          7
+        ],
+        [
+          0,
+          0,
+          3
+        ]
+      ],
+      "classification_report": {
+        "BENIGN": {
+          "precision": 0.9625,
+          "recall": 0.927710843373494,
+          "f1-score": 0.9447852760736196,
+          "support": 83.0
+        },
+        "SUSPICIOUS": {
+          "precision": 0.25,
+          "recall": 0.16666666666666666,
+          "f1-score": 0.2,
+          "support": 12.0
+        },
+        "MALICIOUS": {
+          "precision": 0.3,
+          "recall": 1.0,
+          "f1-score": 0.46153846153846156,
+          "support": 3.0
+        },
+        "accuracy": 0.8367346938775511,
+        "macro avg": {
+          "precision": 0.5041666666666667,
+          "recall": 0.6981258366800537,
+          "f1-score": 0.5354412458706937,
+          "support": 98.0
+        },
+        "weighted avg": {
+          "precision": 0.8549744897959185,
+          "recall": 0.8367346938775511,
+          "f1-score": 0.8387938091706716,
+          "support": 98.0
+        }
+      },
+      "binary_alert_ap": 0.8571176618795666
+    }
+  },
+  "note": "Uses existing benchmark margin implementation; does not independently validate base margins or missing-value handling. No independent analyst labels.",
+  "confusion_matrix_order": [
+    "BENIGN",
+    "SUSPICIOUS",
+    "MALICIOUS"
+  ]
+}

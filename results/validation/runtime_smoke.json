@@ -1,0 +1,70 @@
+{
+  "scope": "Synthetic regression tests only; not detection accuracy, real corpus parity, or performance reproduction",
+  "seed": 20261206,
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "python": "3.13.5",
+  "go": "go version go1.23.2 linux/amd64",
+  "xgboost": "3.1.3",
+  "numpy": "2.3.5",
+  "archived_models": {
+    "xgb_v1_baseline.json": {
+      "samples": 128,
+      "trees": 660,
+      "max_probability_error_vs_python_export": 5.551115123125783e-17,
+      "max_attribution_error_vs_python_export": 0.0,
+      "decision_mismatches": 0,
+      "max_contrast_completeness_error": 4.440892098500626e-15,
+      "invalid_mitre_hints": 0,
+      "sha256": "121b3ef17d521f852a0df15044639fb5f4a7a66165312dc707f4ff40f9cb8340"
+    },
+    "xgb_v1_hard_kd.json": {
+      "samples": 128,
+      "trees": 660,
+      "max_probability_error_vs_python_export": 5.551115123125783e-17,
+      "max_attribution_error_vs_python_export": 0.0,
+      "decision_mismatches": 0,
+      "max_contrast_completeness_error": 1.2434497875801753e-14,
+      "invalid_mitre_hints": 0,
+      "sha256": "7f0258777afa4b6a66d9f73a7c3fe844a15075c1c1070a015f707b7e4c746307"
+    },
+    "xgb_v1_soft_kd.json": {
+      "samples": 128,
+      "trees": 660,
+      "max_probability_error_vs_python_export": 2.220446049250313e-16,
+      "max_attribution_error_vs_python_export": 0.0,
+      "decision_mismatches": 0,
+      "max_contrast_completeness_error": 1.0658141036401503e-14,
+      "invalid_mitre_hints": 0,
+      "sha256": "94aff9095f2ff5a2dbb8908672cbd6166d95177113d7378bec03fd60150267be"
+    }
+  },
+  "fresh_native_exports": {
+    "hard": {
+      "samples": 240,
+      "trees": 36,
+      "max_probability_error_vs_python_export": 1.1102230246251565e-16,
+      "max_attribution_error_vs_python_export": 0.0,
+      "decision_mismatches": 0,
+      "max_contrast_completeness_error": 8.881784197001252e-16,
+      "invalid_mitre_hints": 0,
+      "max_probability_error_vs_native": 1.381197123340172e-07,
+      "max_approx_contribution_error_vs_native": 2.3084688560714994e-07,
+      "native_decision_mismatches": 0
+    },
+    "soft": {
+      "samples": 240,
+      "trees": 36,
+      "max_probability_error_vs_python_export": 1.1102230246251565e-16,
+      "max_attribution_error_vs_python_export": 0.0,
+      "decision_mismatches": 0,
+      "max_contrast_completeness_error": 1.7763568394002505e-15,
+      "invalid_mitre_hints": 0,
+      "max_probability_error_vs_native": 1.2440671925961766e-07,
+      "max_approx_contribution_error_vs_native": 3.652326681091722e-07,
+      "native_decision_mismatches": 0
+    }
+  },
+  "extractor_fixtures_passed": 6,
+  "invalid_dimension_rejected": true,
+  "status": "PASS"
+}

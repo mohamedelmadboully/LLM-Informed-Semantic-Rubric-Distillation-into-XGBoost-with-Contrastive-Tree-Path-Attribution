@@ -1,0 +1,14 @@
+[
+  {
+    "Hash": "94AFF9095F2FF5A2DBB8908672CBD6166D95177113D7378BEC03FD60150267BE",
+    "Path": "models\\xgb_soft_kd_v1.json"
+  },
+  {
+    "Hash": "5FB350FF36E002A9DAD499F878558ACBAD977019B80620F32C3E818B398B66BE",
+    "Path": "delta-xai.go"
+  },
+  {
+    "Hash": "4D837C4280ABF8CFBAC29F6A390EC560C0FA7F4AF25B2E095ACD8FBAA14127EA",
+    "Path": "scripts\\extract_sentinelx_events.go"
+  }
+]

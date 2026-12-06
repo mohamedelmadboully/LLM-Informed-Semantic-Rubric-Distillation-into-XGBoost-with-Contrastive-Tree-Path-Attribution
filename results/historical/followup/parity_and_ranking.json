@@ -1,0 +1,40 @@
+{
+  "old": {
+    "n": 2500,
+    "feature_mismatch_rows": 314,
+    "prediction_changes": 48
+  },
+  "fixed": {
+    "n": 49009,
+    "feature_mismatch_rows": 0,
+    "prediction_changes": 0
+  },
+  "forensic_alert": {
+    "n": 49009,
+    "positives": 18198,
+    "scores": {
+      "student": {
+        "AP": 0.6162361230001415,
+        "AUROC": 0.6538844316455533
+      },
+      "rubric": {
+        "AP": 0.5904952545115518,
+        "AUROC": 0.6735343004561712
+      }
+    }
+  },
+  "scenario_pid": {
+    "n": 1824,
+    "positives": 105,
+    "scores": {
+      "student": {
+        "AP": 0.4251613935939536,
+        "AUROC": 0.8427047840660405
+      },
+      "rubric": {
+        "AP": 0.35235626286640315,
+        "AUROC": 0.8030139339039862
+      }
+    }
+  }
+}

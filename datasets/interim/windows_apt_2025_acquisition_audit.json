@@ -1,0 +1,50 @@
+{
+  "candidate_dataset": "Windows-APT 2025 (v4)",
+  "doi": "10.17632/b8fmtzvpy8.4",
+  "paper_doi": "10.1016/j.dib.2026.112569",
+  "license": "CC BY 4.0",
+  "sha256_verified": {
+    "combined.csv": "0f7eaa4027482c81cae56a5b759e7058e9e9df225ae060933c7015f6f16e8465",
+    "log_to_scenario_mapping.csv": "a2b7751838ca973992427835d7eab4dee269e14cd0d2fcfb4ecc5ccf7e637e98"
+  },
+  "raw_rows": 102011,
+  "normalized_rows": 51882,
+  "observable_rows": 22230,
+  "capture_groups": 31,
+  "gate_status": "REJECTED",
+  "gate_error": "Previously exposed semantic template",
+  "overlap": {
+    "hosts": 0,
+    "event_ids": 0,
+    "scenario_basenames": 0,
+    "splunk_exact_templates": 33,
+    "splunk_rows": 1518,
+    "otrf_exact_templates": 23,
+    "otrf_canonical_templates": 25,
+    "otrf_canonical_rows": 2482,
+    "cached_teacher_templates": 33,
+    "cached_teacher_rows": 1518,
+    "combined_colliding_rows": 3299,
+    "colliding_capture_groups": 22,
+    "zero_collision_capture_groups": 9,
+    "zero_collision_observable_rows": 82,
+    "atomic_red_team_rows": 2263
+  },
+  "always_zero_features_of_35": [
+    "office_spawns_lolbin",
+    "script_block_len",
+    "script_block_entropy",
+    "is_uncommon_port",
+    "dns_query_len",
+    "dns_entropy",
+    "dns_subdomain_count",
+    "ps_module",
+    "ps_script",
+    "dns_query",
+    "log_config",
+    "script_invocation"
+  ],
+  "packets_created": false,
+  "v1_v2_lock_verified": true,
+  "independent_evaluation_claimed": false
+}

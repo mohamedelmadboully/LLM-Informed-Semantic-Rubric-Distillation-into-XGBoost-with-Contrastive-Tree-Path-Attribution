@@ -1,0 +1,49 @@
+# Secrets & local environment variables
+.env
+.env.*
+
+# Python virtual environments & bytecode
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+
+# Compiled binaries & test artifacts (Go & native builds)
+*.exe
+*.test
+coverage.out
+delta_xai
+delta_xai_bench
+
+# Large raw, interim, and CSV datasets (exceed GitHub file limits)
+datasets/raw/
+datasets/interim/*
+!datasets/interim/windows_apt_2025_acquisition_audit.json
+datasets/*.csv
+
+# LaTeX intermediate build artifacts
+*.aux
+*.log
+*.out
+*.toc
+*.bbl
+*.blg
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+
+# OS & IDE files
+desktop.ini
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# New reruns and private human-study data
+reruns/
+private_review_cases/
+private_author_review_results/

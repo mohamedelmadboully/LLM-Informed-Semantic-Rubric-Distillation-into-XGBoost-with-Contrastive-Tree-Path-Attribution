@@ -1,0 +1,70 @@
+{
+  "documented_commands": 12,
+  "matched_events": 8,
+  "cases": [
+    {
+      "event_id": "otrf_mordor-PowerShell-4103-128383",
+      "source": "SDWIN-190319145126.yaml",
+      "field": "script_block_text",
+      "command_sha256": "8eb86254184ab3d8f09dffadbd8dc0f4cd3b97b0211b673eec6f1d7742363313",
+      "student": 2,
+      "rubric": 2
+    },
+    {
+      "event_id": "otrf_mordor-PowerShell-4103-554411",
+      "source": "SDWIN-190403133337.yaml",
+      "field": "script_block_text",
+      "command_sha256": "f68d306e16b537728479e025b4b43c76f36ff57504c49f2aabaa1b3751894a8e",
+      "student": 2,
+      "rubric": 2
+    },
+    {
+      "event_id": "otrf_mordor-PowerShell-4103-554701",
+      "source": "SDWIN-190403133337.yaml",
+      "field": "script_block_text",
+      "command_sha256": "0da211d4d0b4464ab21e996e1283c4c07ed975bacd5e5340aa2497b23424869d",
+      "student": 2,
+      "rubric": 2
+    },
+    {
+      "event_id": "otrf_mordor-PowerShell-4103-554949",
+      "source": "SDWIN-190403133337.yaml",
+      "field": "script_block_text",
+      "command_sha256": "c13f5fa355426c399b3897cccf89bd501d4083aa94b5f9b47ff1191775aa6f2e",
+      "student": 2,
+      "rubric": 2
+    },
+    {
+      "event_id": "otrf_mordor-PowerShell-4103-408847",
+      "source": "SDWIN-190518201207.yaml",
+      "field": "script_block_text",
+      "command_sha256": "df024e7ae2ff6cef51ee80d30f10f94233a5ddd62da22ecf3c6ab3ebc293264b",
+      "student": 2,
+      "rubric": 2
+    },
+    {
+      "event_id": "otrf_mordor-PowerShell-4103-123953",
+      "source": "SDWIN-190625133822.yaml",
+      "field": "script_block_text",
+      "command_sha256": "cb112a9ef781e6740b69876dbe478fe3ddd4d11b784eab6ac6aa74a37d35be5d",
+      "student": 2,
+      "rubric": 2
+    },
+    {
+      "event_id": "otrf_mordor-PowerShell-4103-569925",
+      "source": "SDWIN-200914080546.yaml",
+      "field": "script_block_text",
+      "command_sha256": "c9584c717e38ff549b8df306faf62ebe53f7f94c36886fbd6d05a475dca8bf3a",
+      "student": 2,
+      "rubric": 2
+    },
+    {
+      "event_id": "otrf_mordor-PowerShell-4103-125193",
+      "source": "SDWIN-200921230246.yaml",
+      "field": "script_block_text",
+      "command_sha256": "fb74be469d71bbacda434d50076d125ce137f35e204804b2ee200356bde52b5a",
+      "student": 2,
+      "rubric": 2
+    }
+  ]
+}
